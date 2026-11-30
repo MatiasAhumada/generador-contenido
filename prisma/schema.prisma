@@ -1,0 +1,492 @@
+generator client {
+  provider               = "prisma-client"
+  output                 = "../src/generated/prisma"
+  moduleFormat           = "esm"
+  importFileExtension    = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  user
+  admin
+}
+
+model User {
+  id             Int       @id @default(autoincrement())
+  username       String    @unique
+  displayName    String?
+  email          String?
+  passwordHash   String
+  role           UserRole  @default(user)
+  isActive       Boolean   @default(true)
+  failedAttempts Int       @default(0)
+  lockedUntil    DateTime? @db.Timestamptz(3)
+  lastLoginAt    DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+  studio         Studio?
+  sessions       Session[]
+  loginEvents    LoginEvent[]
+}
+
+model Studio {
+  id       String   @id @default(cuid())
+  ownerId  Int      @unique
+  owner    User     @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  projects Project[]
+  presets  Preset[]
+  settings Setting?
+  recipes  Recipe[]
+  media    MediaArtifact[]
+  journals StudioJournal[]
+  jobs Job[]
+  costs CostEvent[]
+  tariffs StudioTariff?
+  credentials ProviderSecret[]
+  assistantChats AssistantChat[]
+  ratings AdjustmentRating[]
+}
+
+model Session {
+  digest     String   @id
+  userId     Int?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt  DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@index([userId])
+}
+
+model LoginLimit {
+  bucket      String   @id
+  attempts    Int      @default(0)
+  failures    Int      @default(0)
+  resetAt     DateTime @db.Timestamptz(3)
+  lockedUntil DateTime? @db.Timestamptz(3)
+}
+
+model LoginEvent {
+  id        String   @id @default(cuid())
+  userId    Int?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  username  String?
+  agent     String?
+  ip        String?
+  success   Boolean
+  reason    String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([createdAt])
+}
+
+model Project {
+  id          String   @id @default(cuid())
+  studioId    String
+  studio      Studio   @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  publicId    String
+  slot        String
+  trashKey    String?
+  trashedAt   DateTime? @db.Timestamptz(3)
+  name        String
+  workshop    Boolean  @default(false)
+  presetId    String?
+  preset      Preset?  @relation(fields: [presetId], references: [id], onDelete: SetNull)
+  config      Json
+  revision    Int      @default(0)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+  steps       StepState[]
+  files       ProjectArtifact[]
+  journals    LegacyJournal[]
+  jobs        Job[]
+  costs       CostEvent[]
+  budgetUsd   Decimal? @db.Decimal(18, 8)
+  exports     Export[]
+
+  @@unique([studioId, slot])
+  @@unique([studioId, trashKey])
+  @@index([studioId, trashedAt, updatedAt])
+}
+
+model StepState {
+  id              String  @id @default(cuid())
+  projectId       String
+  project         Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  key             String
+  params          Json
+  paramsExact     String?
+  outputs         Json
+  signature       String?
+  ownSignature    String?
+  invalidated     String[]
+  metadata        Json
+  activeNumber    Int?
+  active          StepVersion? @relation("ActiveVersion", fields: [id, activeNumber], references: [stepId, number], onDelete: NoAction, onUpdate: NoAction)
+  versions        StepVersion[] @relation("History")
+  units           StepUnit[]
+
+  @@unique([projectId, key])
+  @@unique([id, activeNumber])
+}
+
+model StepUnit {
+  stepId       String
+  step         StepState @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  key          String
+  signature    String?
+  outputs      Json
+  outputsExact String?
+  generatedAt  DateTime? @db.Timestamptz(3)
+
+  @@id([stepId, key])
+}
+
+model StepVersion {
+  id          String   @id @default(cuid())
+  stepId      String
+  step        StepState @relation("History", fields: [stepId], references: [id], onDelete: Cascade)
+  activeFor   StepState? @relation("ActiveVersion")
+  number      Int
+  signature   String?
+  ownSignature String?
+  params      Json
+  paramsExact String?
+  outputs     Json
+  summary     Json
+  createdAt   DateTime @db.Timestamptz(3)
+  units       StepVersionUnit[]
+  files       VersionArtifact[]
+
+  @@unique([stepId, number])
+}
+
+model StepVersionUnit {
+  versionId    String
+  version      StepVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  key          String
+  signature    String?
+  outputs      Json
+  outputsExact String?
+  generatedAt  DateTime? @db.Timestamptz(3)
+
+  @@id([versionId, key])
+}
+
+model MediaArtifact {
+  id       String   @id @default(cuid())
+  studioId String
+  studio   Studio   @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  checksum String
+  bytes    BigInt
+  remoteKey String?
+  projects ProjectArtifact[]
+  versions VersionArtifact[]
+  presets  PresetArtifact[]
+
+  @@unique([studioId, checksum])
+}
+
+model ProjectArtifact {
+  projectId  String
+  project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  artifactId String
+  artifact   MediaArtifact @relation(fields: [artifactId], references: [id], onDelete: Restrict)
+  path       String
+
+  @@id([projectId, path])
+}
+
+model VersionArtifact {
+  versionId  String
+  version    StepVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  artifactId String
+  artifact   MediaArtifact @relation(fields: [artifactId], references: [id], onDelete: Restrict)
+  path       String
+
+  @@id([versionId, path])
+}
+
+model PresetArtifact {
+  presetId   String
+  preset     Preset @relation(fields: [presetId], references: [id], onDelete: Cascade)
+  artifactId String
+  artifact   MediaArtifact @relation(fields: [artifactId], references: [id], onDelete: Restrict)
+  path       String
+
+  @@id([presetId, path])
+}
+
+model Preset {
+  id         String @id @default(cuid())
+  studioId   String
+  studio     Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  publicId   String
+  type       String
+  name       String
+  note       String @default("")
+  data       Json
+  thumbnail  String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+  trashedAt  DateTime? @db.Timestamptz(3)
+  projects   Project[]
+  files      PresetArtifact[]
+
+  @@unique([studioId, publicId])
+  @@index([studioId, trashedAt])
+}
+
+model Setting {
+  studioId String @id
+  studio   Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  values   Json
+}
+
+model Recipe {
+  studioId String
+  studio   Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  publicId String
+  tab      String
+  name     String
+  data     Json
+  primary  Boolean @default(false)
+
+  @@id([studioId, publicId])
+}
+
+model LegacyJournal {
+  id        String @id @default(cuid())
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  kind      String
+  position  Int
+  data      Json
+
+  @@unique([projectId, kind, position])
+}
+
+model StudioJournal {
+  id        String @id @default(cuid())
+  studioId  String
+  studio    Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  kind      String
+  position  Int
+  data      Json
+
+  @@unique([studioId, kind, position])
+}
+
+model ImportRecord {
+  source     String
+  entity     String
+  checksum   String
+  targetId   String
+  revision   Int @default(0)
+  importedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([source, entity])
+}
+
+enum JobState {
+  queued
+  running
+  succeeded
+  failed
+  canceled
+  review
+}
+
+enum OperationState {
+  inFlight
+  completed
+  rejected
+  uncertain
+}
+
+model Job {
+  id            String   @id @default(uuid())
+  studioId      String
+  studio        Studio   @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  projectId     String?
+  project       Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectKey    String
+  kind          String
+  state         JobState @default(queued)
+  payload       Json
+  steps         String[]
+  cursor        Int      @default(0)
+  progress      Int      @default(0)
+  phase         String?
+  message       String
+  errorCode     String?
+  result        Json?
+  dedupeKey     String?
+  inputHash     String
+  usesVoice     Boolean  @default(false)
+  usesCodex     Boolean  @default(false)
+  usesImage     Boolean  @default(false)
+  usesRender    Boolean  @default(false)
+  attempt       Int      @default(0)
+  sequence      Int      @default(0)
+  estimatedMs   Int
+  leaseId       String?
+  leaseUntil    DateTime? @db.Timestamptz(3)
+  heartbeatAt   DateTime? @db.Timestamptz(3)
+  cancelAt      DateTime? @db.Timestamptz(3)
+  availableAt   DateTime @default(now()) @db.Timestamptz(3)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  startedAt     DateTime? @db.Timestamptz(3)
+  endedAt       DateTime? @db.Timestamptz(3)
+  events        JobEvent[]
+  operations    JobOperation[]
+  observations  JobObservation[]
+  assistantTurn AssistantTurn?
+
+  @@unique([studioId, dedupeKey])
+  @@index([state, availableAt, createdAt])
+  @@index([state, leaseUntil])
+  @@index([projectId, state])
+  @@index([studioId, createdAt])
+}
+
+model JobEvent {
+  jobId     String
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  sequence  Int
+  event     String
+  data      Json
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([jobId, sequence])
+}
+
+model JobOperation {
+  jobId      String
+  job        Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  key        String
+  state      OperationState
+  attempt    Int
+  amountUsd  Decimal @db.Decimal(18, 8)
+  receipt    Json?
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  resolvedAt DateTime? @db.Timestamptz(3)
+
+  @@id([jobId, key])
+  @@index([state])
+}
+
+model JobObservation {
+  jobId     String
+  job       Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  step      String
+  elapsedMs Int
+  size      Int
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  rating AdjustmentRating?
+
+  @@id([jobId, step])
+}
+
+model ProviderSecret {
+  studioId String
+  studio Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  provider String
+  ciphertext String?
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@id([studioId, provider])
+}
+
+model AssistantChat {
+  id String @id @default(uuid())
+  studioId String
+  studio Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  closedAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+  turns AssistantTurn[]
+
+  @@index([studioId, closedAt, updatedAt])
+}
+
+model AssistantTurn {
+  chatId String
+  chat AssistantChat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  number Int
+  jobId String @unique
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  question String
+  context Json
+  projectKey String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([chatId, number])
+}
+
+model AdjustmentRating {
+  studioId String
+  studio Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  jobId String
+  step String
+  observation JobObservation @relation(fields: [jobId, step], references: [jobId, step], onDelete: Cascade)
+  value Int
+  note String
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@id([jobId, step])
+  @@index([studioId, step])
+}
+
+model WorkerPresence {
+  id String @id
+  mode String
+  seenAt DateTime @db.Timestamptz(3)
+
+  @@index([seenAt])
+}
+
+model CostEvent {
+  id           String @id @default(cuid())
+  studioId     String
+  studio       Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  projectId    String?
+  project      Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  projectKey   String
+  operationKey String @unique
+  provider     String
+  model        String
+  step         String
+  unit         String?
+  characters   Int
+  amountUsd    Decimal @db.Decimal(18, 8)
+  simulated    Boolean @default(false)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([studioId, createdAt])
+  @@index([projectId, createdAt])
+}
+
+model StudioTariff {
+  studioId String @id
+  studio   Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  data     Json
+}
+
+model Export {
+  id         String   @id
+  projectId  String
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  version    Int
+  checksum   String
+  bytes      BigInt
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt  DateTime @db.Timestamptz(3)
+  purgedAt   DateTime? @db.Timestamptz(3)
+
+  @@unique([projectId, version])
+  @@index([purgedAt, expiresAt])
+}

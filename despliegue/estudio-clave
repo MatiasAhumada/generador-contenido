@@ -13,10 +13,10 @@
 #  (o por SSH), y quien tiene el panel puede además restablecer la contraseña
 #  root desde ahí. O sea: tener el panel es tener la llave, y nadie más la tiene.
 #
-#  La copia en claro NO la escribe la aplicación: el proceso de Node corre como
+#  La copia en claro NO la escribe la aplicación: el proceso Python corre como
 #  `studio`, sin privilegios y sin poder escribir fuera de su carpeta de datos.
 #  La escribe este script, como root, después de poner el hash en la base de
-#  datos con `bin/user.js poner` (que corre como `studio`, igual que la app).
+#  datos con `bin/user.py poner` (que corre como `studio`, igual que la app).
 #  La contraseña viaja por la entrada estándar, no por argumentos: un argumento
 #  se ve en la lista de procesos mientras dura el comando.
 # -----------------------------------------------------------------------------
@@ -45,7 +45,7 @@ cuentas_guardadas() {
 }
 
 generar() {
-  # Mismo alfabeto que bin/user.js (sin 0/O ni 1/l/I, para poder dictarla).
+  # Mismo alfabeto que bin/user.py (sin 0/O ni 1/l/I, para poder dictarla).
   #
   # Y NO con `tr </dev/urandom | head -c 24`, que es lo evidente y esta roto:
   # head cierra la tuberia al llegar a 24, tr muere de SIGPIPE, y con
@@ -109,7 +109,7 @@ nueva() {
   (
     cd "$APP"
     set -a; . ./.env; set +a
-    printf '%s\n' "$pw" | sudo -u studio -E node bin/user.js poner "$cuenta" --password-stdin >/dev/null
+    printf '%s\n' "$pw" | sudo -u studio -E "${APP%/login}/venv/bin/python" bin/user.py poner "$cuenta" --password-stdin >/dev/null
   )
   # Y la copia, para poder volver a leerla desde aquí.
   printf '%s\n' "$pw" > "$CARPETA/clave-$cuenta.txt"

@@ -20,6 +20,7 @@ regenera sigue estando, y la version nueva es completa de verdad.
 import hashlib
 import importlib.util
 import os
+import contextlib
 import re
 import shutil
 import signal
@@ -1515,12 +1516,39 @@ def sembrar_trabajo(proyecto, paso_id):
     """Copia la version activa dentro de trabajo/ para no perder lo no rehecho."""
     trabajo = proyecto.ruta_trabajo(paso_id, crear=True)
     if proyecto.version_activa(paso_id) is None:
+        try:
+            from nucleo import almacenamiento_r2
+            almacenamiento_r2.hidratar_directorio(trabajo, trabajo)
+        except ImportError:
+            pass
         return trabajo
     activa = proyecto.ruta_paso(paso_id)
     if not os.path.isdir(activa) or os.path.abspath(activa) == os.path.abspath(trabajo):
         return trabajo
     _sembrar_carpeta(activa, trabajo)
+    try:
+        from nucleo import almacenamiento_r2
+        almacenamiento_r2.hidratar_directorio(activa, trabajo)
+        almacenamiento_r2.hidratar_directorio(trabajo, trabajo)
+    except ImportError:
+        pass
     return trabajo
+
+
+@contextlib.contextmanager
+def contexto_remoto():
+    """Mantiene las descargas de R2 fuera del proyecto y las borra al salir."""
+    try:
+        from nucleo import almacenamiento_r2
+        disponible = almacenamiento_r2.r2_disponible()
+    except ImportError:
+        disponible = False
+        almacenamiento_r2 = None
+    if disponible:
+        with almacenamiento_r2.contexto_temporal():
+            yield
+        return
+    yield
 
 
 def salida_de(proyecto, paso_id, claves=(), patrones=(), estado=None):
@@ -1542,6 +1570,13 @@ def salida_de(proyecto, paso_id, claves=(), patrones=(), estado=None):
     from nucleo.estado import Estado
 
     carpeta = proyecto.ruta_paso(paso_id)
+    try:
+        from nucleo import almacenamiento_r2
+        materializada = almacenamiento_r2.materializar_version(proyecto, paso_id)
+        if materializada:
+            carpeta = materializada
+    except ImportError:
+        pass
     try:
         salidas = (estado if estado is not None else Estado(proyecto)).salidas(paso_id)
     except Exception:

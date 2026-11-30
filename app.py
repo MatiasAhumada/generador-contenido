@@ -26,8 +26,8 @@ Progreso     cada trabajo publica su progreso por SSE en
 Errores      no hay 500 mudos: todo fallo sale como {"error": mensaje} con el
              codigo que toca, y los inesperados llevan ademas "traza".
 
-Interfaz     web/ se sirve en la raiz del mismo origen, asi que abrir
-             http://127.0.0.1:<puerto>/ da el Estudio entero.
+Interfaz     interfaz/ construye la aplicación con componentes Python sobre
+             FastAPI; los endpoints de este servicio siguen siendo el motor.
 """
 import argparse
 import asyncio
@@ -42,9 +42,15 @@ import shutil
 import sys
 import threading
 import time
+import tempfile
 import uuid
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import traceback
+
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 RAIZ_ESTUDIO = os.path.dirname(os.path.abspath(__file__))
 if RAIZ_ESTUDIO not in sys.path:
@@ -52,13 +58,14 @@ if RAIZ_ESTUDIO not in sys.path:
 
 from fastapi import Body, FastAPI, Query, Request  # noqa: E402
 from fastapi.exceptions import RequestValidationError  # noqa: E402
-from fastapi.responses import (FileResponse, HTMLResponse,  # noqa: E402
-                               JSONResponse, PlainTextResponse, Response,
+from fastapi.responses import (FileResponse,  # noqa: E402
+                               JSONResponse, PlainTextResponse, RedirectResponse, Response,
                                StreamingResponse)
 from starlette.exceptions import HTTPException as ErrorHTTP  # noqa: E402
 
 from nucleo.bitacora import (Bitacora, anotar_global,  # noqa: E402
                              RUTA_GLOBAL as RUTA_BITACORA_GLOBAL)
+from nucleo import exportaciones  # noqa: E402
 from nucleo.estado import (PASOS, PASOS_POR_ID, Estado,  # noqa: E402
                            descendientes_de)
 from nucleo.proyecto import (Proyecto, ahora, escribir_json,  # noqa: E402
@@ -97,9 +104,8 @@ def comun_tokens(sobre):
 
 VERSION = "1.0"
 RAIZ_POR_DEFECTO = os.path.join(RAIZ_ESTUDIO, "proyectos")
-RAIZ_WEB = os.path.join(RAIZ_ESTUDIO, "web")
 ID_VALIDO = re.compile(r"^[a-z0-9_]+$")
-FICHERO_WEB = re.compile(r"^[A-Za-z0-9._-]+$")
+NOMBRE_ARCHIVO_SEGURO = re.compile(r"^[A-Za-z0-9._-]+$")
 LIMITE_SALIDA = 4000        # caracteres de JSON por clave antes de resumirla
 INTERVALO_SSE = 0.25
 LATIDO_SSE = 15.0
@@ -380,9 +386,11 @@ def _correr_paso(avisar, ctx, paso_id, unidades, opciones=None):
     params = ctx.estado.params(paso_id)
     admitidas = getattr(modulo, "OPCIONES_EJECUCION", ())
     extra = {k: v for k, v in (opciones or {}).items() if k in admitidas}
+    if paso_id == "render":
+        extra["temporal"] = True
     # Los motores de `motores/` se recargan solos cuando cambian, pero NO a
     # media tanda: dentro de esto quedan congelados (ver medios.trabajo_en_curso)
-    with _motores_congelados():
+    with _motores_congelados(), PASOS_MODULOS.medios.contexto_remoto():
         if _acepta_unidades(modulo):
             resultado = modulo.ejecutar(ctx.proyecto, params, avisar,
                                         unidades=unidades, **extra)
@@ -412,6 +420,15 @@ def _correr_paso(avisar, ctx, paso_id, unidades, opciones=None):
             modulo.reubicar_cartelas(
                 ctx.estado,
                 resultado.get("plan") if isinstance(resultado, dict) else None)
+
+    if paso_id != "render":
+        try:
+            from nucleo import almacenamiento_r2
+            almacenamiento_r2.guardar_imagenes_directorio(
+                ctx.proyecto, paso_id,
+                ctx.proyecto.ruta_trabajo(paso_id, crear=False))
+        except ImportError:
+            pass
 
     ligeras, recortadas = _aligerar(salidas)
     version = ctx.estado.completar(paso_id, ligeras, mapa)
@@ -709,7 +726,7 @@ def ficha_paso(ctx, paso_id, completa=False):
         ficha["motor"] = _motor_del_plan(ctx)
     # LAS SALIDAS VAN SIEMPRE, tambien en la ficha ligera, y no es por comodidad.
     # El modo light lee `ficha.salidas` de la respuesta del PROYECTO (hayMp4Light,
-    # urlMp4Light y leerAudioLight en web/app.js) y solo vuelve a pedir por su
+    # y solo vuelve a pedir por su
     # cuenta la ficha de assets: nunca la de voz ni la de render. Dejarlas dentro
     # del `if completa` no daria ningun error -- daria algo peor, una pantalla que
     # ofrece «Montar el vídeo» encima de un mp4 que ya existe. Son 8 KB.
@@ -844,7 +861,7 @@ def url_de(pid, ruta_absoluta, raiz):
 
 # ------------------------------------------------------------------ aplicacion
 
-app = FastAPI(title="Estudio de Video", version=VERSION,
+app = FastAPI(title="Delta Labs Video Studio", version=VERSION,
               description="API del estudio: grafo de build, pasos y revision.")
 
 
@@ -969,6 +986,8 @@ def crear_proyecto(cuerpo: dict = Body(default=None)):
         # un ajuste ilegible no puede impedir crear un proyecto: se queda con
         # el valor por defecto del paso, que es el que habia antes de todo esto
         pass
+    if datos.get("material") is not None:
+        _sembrar_video_light(ctx, datos)
     ctx.bitacora.anotar("proyecto_creado", None, {"nombre": nombre, "id": proyecto.id})
     return {"proyecto": ficha_proyecto(ctx),
             "pasos": [ficha_paso(ctx, p["id"]) for p in PASOS]}
@@ -1252,7 +1271,7 @@ def leer_proyecto(pid: str):
     hace que abrir un video sea instantaneo. La ficha completa anade
     `detalle_unidades`, que en un video de 240 planos son 4,15 MB -- el 94,5 %
     de esta respuesta -- y que aqui no lee NADIE: los cuatro sitios del front que
-    lo consumen (unidadesDeFicha en web/app.js) reciben su ficha de
+    lo consumen reciben su ficha de
     `GET /pasos/{paso}`, que sigue trayendolo. Se pedian los ocho pasos al
     completo para pintar una pantalla que ensena uno.
 
@@ -1264,7 +1283,41 @@ def leer_proyecto(pid: str):
         "proyecto": ficha_proyecto(ctx),
         "pasos": [ficha_paso(ctx, p["id"]) for p in PASOS],
         "trabajos": ctx.gestor.listar(activos=True),
+        "video": _ficha_exportacion(ctx),
     }
+
+
+def _ficha_exportacion(ctx):
+    salida = ctx.estado.salidas("render") or {}
+    exportacion = salida.get("exportacion")
+    if exportacion:
+        if exportaciones.buscar(ctx.proyecto, exportacion):
+            url = f"/api/proyectos/{ctx.id}/exportacion/{exportacion}"
+            return {"estado": "disponible", "vista": url, "descarga": url + "?descargar=true",
+                    "resolucion": salida.get("resolucion")}
+        return {"estado": "vencido"}
+    anterior = _ruta_de_version(ctx, "render", "video.mp4")
+    if anterior:
+        url = f"/a/{ctx.id}/{anterior}"
+        return {"estado": "anterior", "vista": url, "descarga": url,
+                "resolucion": salida.get("resolucion")}
+    if salida.get("mux"):
+        return {"estado": "vencido"}
+    return {"estado": "sin_video"}
+
+
+@app.get("/api/proyectos/{pid}/exportacion/{exportacion}")
+def descargar_exportacion(pid: str, exportacion: str, descargar: bool = False):
+    """Sirve únicamente el MP4 asociado a la versión activa del proyecto."""
+    ctx = contexto(pid)
+    if (ctx.estado.salidas("render") or {}).get("exportacion") != exportacion:
+        raise ErrorApi(404, "esta exportación ya no es la versión activa")
+    ruta = exportaciones.buscar(ctx.proyecto, exportacion)
+    if ruta is None:
+        raise ErrorApi(410, "la descarga venció; vuelve a montar el video")
+    return FileResponse(ruta, media_type="video/mp4",
+                        filename=f"{ctx.id}.mp4" if descargar else None,
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @app.put("/api/proyectos/{pid}")
@@ -2207,7 +2260,7 @@ def regrabar_seccion(pid: str, seccion_id: str, cuerpo: dict = Body(default=None
 #
 # UN SOLO SITIO, y por eso es un endpoint y no una cuenta en la pantalla. La
 # conversion de segundos a palabras vivio en tres copias --`p2_brief`, el modo
-# simulado de la voz y una tabla en `web/app.js`-- y la de la pantalla era
+# simulado de la voz y una tabla-- y la de la pantalla era
 # ademas la que menos sabia: ignoraba la velocidad de la voz y el aire entre
 # bloques. Aqui se responde de una vez todo lo que hace falta para decidir una
 # duracion: las palabras, la horquilla de vuelta EN SEGUNDOS, cuantos planos
@@ -2422,6 +2475,14 @@ def servir_archivo(pid: str, ruta: str, peticion: Request,
         nombres = sorted(os.listdir(destino))
         return {"directorio": ruta, "entradas": nombres, "total": len(nombres)}
     if not os.path.isfile(destino):
+        try:
+            from nucleo.almacenamiento_r2 import url_para_archivo
+            remoto = url_para_archivo(destino)
+        except ImportError:
+            remoto = None
+        if remoto:
+            return RedirectResponse(remoto, status_code=307,
+                                    headers={"Cache-Control": "public, max-age=86400"})
         raise ErrorApi(404, f"no existe: {ruta}")
     if mini:
         reducida = _miniatura_de(destino, mini if mini in ANCHOS_MINI else None)
@@ -2999,7 +3060,7 @@ def planos_hechos(pid: str, ligero: int = Query(default=0)):
     3,88 MB de esta respuesta. Y esta respuesta se pide UNA VEZ POR IMAGEN
     GENERADA mientras corre la tanda, asi que el modo light se estaba bajando
     unos 900 MB por tanda -- para mirar `planos.length` y ordenar por `sello`,
-    que es lo unico que usa (refrescarPlanosLight en web/app.js).
+    que es lo unico que usa la actualización de los planos.
 
     El prompt sigue yendo entero por defecto: la rejilla del editor pinta con el
     el boton de «ver el prompt de esta escena», y ahi si se lee.
@@ -4434,7 +4495,8 @@ def _correr_direccion(avisar, ctx, ajuste, aplicar=False, solo_faltan=False):
         idioma=_idioma_del_video(ctx),
         catalogo=(assets.get("catalogo")
                   or (plan_assets or {}).get("catalogo") or {}),
-        beats=beats)
+        beats=beats,
+        corto=(ctx.estado.params("guion") or {}).get("perfil") == "delta_corto")
     ctx.bitacora.anotar("direccion", "assets", {
         "planos": ficha.get("planos"), "dirigidos": ficha.get("dirigidos"),
         "ajuste": ajuste, "aplicar": bool(aplicar),
@@ -4523,7 +4585,12 @@ def _ruta_de_version(ctx, paso, *partes):
         return None
     ruta = os.path.join(ctx.proyecto.ruta_paso(paso, version), *partes)
     if not os.path.exists(ruta):
-        return None
+        try:
+            from nucleo.almacenamiento_r2 import url_para_archivo
+            if not url_para_archivo(ruta):
+                return None
+        except ImportError:
+            return None
     return "/".join(["pasos", paso, f"v{int(version)}"] + list(partes))
 
 
@@ -4753,7 +4820,7 @@ def leer_previsualizacion(pid: str):
         # imagenes con sus subtitulos y sin cartelas, y decirlo es mejor que
         # ensenar una pantalla a medias sin explicacion
         "con_cartelas": bool(ctx.proyecto.version_activa("callouts")),
-        "montado": bool(_ruta_de_version(ctx, "render", "video.mp4")),
+        "montado": bool(_ficha_exportacion(ctx).get("vista")),
     }
 
 
@@ -4957,6 +5024,12 @@ async def subir_imagenes_repaso(pid: str, peticion: Request):
         nombre = f"{uuid.uuid4().hex[:12]}{extension}"
         with open(os.path.join(carpeta, nombre), "wb") as fh:
             fh.write(contenido)
+        try:
+            from nucleo import almacenamiento_r2
+            almacenamiento_r2.guardar_imagenes_directorio(
+                ctx.proyecto, "repaso", carpeta)
+        except ImportError:
+            pass
         guardadas.append({"nombre": nombre, "origen": origen,
                           "bytes": len(contenido)})
     if not guardadas and avisos:
@@ -4970,7 +5043,16 @@ def servir_imagen_repaso(pid: str, nombre: str, peticion: Request):
     ctx = contexto(pid)
     carpeta = _repaso().carpeta_imagenes(ctx.proyecto)
     ruta = os.path.join(carpeta, os.path.basename(nombre))
-    if not ruta_contenida(carpeta, ruta) or not os.path.exists(ruta):
+    if not ruta_contenida(carpeta, ruta):
+        raise ErrorApi(404, f"esa imagen no está: {nombre}")
+    if not os.path.exists(ruta):
+        try:
+            from nucleo.almacenamiento_r2 import url_para_archivo
+            remoto = url_para_archivo(ruta)
+        except ImportError:
+            remoto = None
+        if remoto:
+            return RedirectResponse(remoto, status_code=307)
         raise ErrorApi(404, f"esa imagen no está: {nombre}")
     return servir_fichero(peticion, ruta)
 
@@ -5028,19 +5110,24 @@ def _correr_repaso(avisar, ctx, ajuste, modo=MODO_TRAS_REPASO,
         n, escenas, por_bloque, orden, _carpeta_de_escenas(ctx),
         textos_subtitulo=puestos)
         for n in notas}
-    carpeta = repaso.carpeta_imagenes(ctx.proyecto)
-    rutas = {nombre: os.path.join(carpeta, nombre)
-             for nota in notas for nombre in (nota.get("imagenes") or [])}
-
-    reproductor = PASOS_MODULOS.p8_render.reproductor(ctx.proyecto)
-    avisar(0.05, f"repartiendo {len(notas)} nota(s) del repaso")
-    reparto = repaso.enrutar(
-        [dict(n) for n in notas], contextos, bloques,
-        titulo=guion.get("titulo") or ctx.proyecto.id,
-        duracion=float(reproductor.get("duracion") or 0.0),
-        estado=PASOS_MODULOS.sonido.describir(ctx.estado.params("render") or {}),
-        ajuste=ajuste, avisar=lambda v, m="": avisar(0.05 + 0.15 * float(v or 0), m),
-        proyecto_id=ctx.id, rutas_imagenes=rutas,
+    with PASOS_MODULOS.medios.contexto_remoto():
+        carpeta = repaso.carpeta_imagenes(ctx.proyecto)
+        try:
+            from nucleo import almacenamiento_r2
+            carpeta = almacenamiento_r2.materializar_directorio(carpeta) or carpeta
+        except ImportError:
+            pass
+        rutas = {nombre: os.path.join(carpeta, nombre)
+                 for nota in notas for nombre in (nota.get("imagenes") or [])}
+        reproductor = PASOS_MODULOS.p8_render.reproductor(ctx.proyecto)
+        avisar(0.05, f"repartiendo {len(notas)} nota(s) del repaso")
+        reparto = repaso.enrutar(
+            [dict(n) for n in notas], contextos, bloques,
+            titulo=guion.get("titulo") or ctx.proyecto.id,
+            duracion=float(reproductor.get("duracion") or 0.0),
+            estado=PASOS_MODULOS.sonido.describir(ctx.estado.params("render") or {}),
+            ajuste=ajuste, avisar=lambda v, m="": avisar(0.05 + 0.15 * float(v or 0), m),
+            proyecto_id=ctx.id, rutas_imagenes=rutas,
         # CADA PANTALLA ARREGLA LO SUYO, y el repaso del video arregla lo que se
         # MONTA ENCIMA del plano y lo que se OYE: cartela, subtitulo,
         # transicion, musica y efectos. Los otros tres ambitos tienen su sitio
@@ -5051,7 +5138,7 @@ def _correr_repaso(avisar, ctx, ajuste, modo=MODO_TRAS_REPASO,
         #
         # Se veta al VALIDAR y no en el prompt: pedirselo al agente es pedirlo.
         # Y la nota no se pierde, vuelve como aviso diciendo donde se arregla.
-        ambitos_vetados=("imagen", "guion", "voz"))
+            ambitos_vetados=("imagen", "guion", "voz"))
 
     resumen = repaso.resumen_de(reparto)
     avisos = list(reparto.get("avisos") or [])
@@ -5888,6 +5975,8 @@ def _esta_al_dia(ctx, tarea):
     """
     tid = tarea["id"]
     if tid in PASOS_POR_ID:
+        if tid == "render" and not _ficha_exportacion(ctx).get("vista"):
+            return False
         # `al_dia` y no `estado_de`: el trabajo de la tanda se registra EN UN
         # PASO, asi que preguntar por el estado devuelve "ejecutando" -- el
         # suyo propio -- y la tanda se rehacia a si misma entera.
@@ -7095,7 +7184,7 @@ def borrar_preset_canal(pid: str, confirmar: int = Query(default=0)):
 
 
 @app.post("/api/proyectos/{pid}/presets-canal/{preset_id}/aplicar")
-def aplicar_preset_canal(pid: str, preset_id: str):
+def aplicar_preset_canal(pid: str, preset_id: str, solo_produccion: bool = False):
     """Copia los valores del preset a los params de los pasos que toque.
 
     Se aplica en el SERVIDOR y no en la interfaz porque quien sabe que clave va
@@ -7110,6 +7199,11 @@ def aplicar_preset_canal(pid: str, preset_id: str):
     actuales = {paso: (ctx.estado.params(paso) or {})
                 for paso in presets.TIPOS[ficha["tipo"]]["pasos"]}
     cambios = _preset_o_400(lambda p: p.cambios_para(ficha, actuales))
+    if solo_produccion:
+        if ficha["tipo"] != "canal":
+            raise ErrorApi(400, "elige un estilo de canal para aplicar su imagen y voz")
+        cambios = {paso: valores for paso, valores in cambios.items()
+                   if paso in ("assets", "callouts", "voz", "revision_audio", "render")}
     # Las referencias dibujadas que guarda el preset vuelven al banco global si
     # alli ya no estan. Normalmente no hace nada: la clave sale de la huella de
     # los fotogramas, y los del preset son copia byte a byte de los originales.
@@ -7120,6 +7214,8 @@ def aplicar_preset_canal(pid: str, preset_id: str):
     # el aviso de "queda obsoleto todo" cuando no ha pasado nada
     cambiados = {paso: bool(ctx.estado.actualizar_params(paso, valores))
                  for paso, valores in cambios.items()}
+    if solo_produccion:
+        _referencias_propias_del_video(ctx)
     ctx.bitacora.anotar("preset_aplicado", None, {
         "id": preset_id, "tipo": ficha["tipo"], "nombre": ficha.get("nombre"),
         "pasos": sorted(cambios),
@@ -7213,15 +7309,38 @@ def _rutas_aportadas(nombres):
     mirar es como se sale de la carpeta.
     """
     carpeta = _carpeta_aportadas()
+    try:
+        from nucleo import almacenamiento_r2
+        remotas = almacenamiento_r2._leer_mapa(Path(carpeta))
+    except ImportError:
+        remotas = {}
     rutas = []
     for nombre in nombres or []:
         limpio = os.path.basename(str(nombre or "").strip())
-        if not limpio or not FICHERO_WEB.match(limpio):
+        if not limpio or not NOMBRE_ARCHIVO_SEGURO.match(limpio):
             continue
         ruta = os.path.join(carpeta, limpio)
         if os.path.isfile(ruta):
             rutas.append(ruta)
+        elif remotas.get(limpio):
+            temporal = os.path.join(tempfile.gettempdir(), "delta-upload-" + uuid.uuid4().hex)
+            os.makedirs(temporal, exist_ok=True)
+            destino = os.path.join(temporal, limpio)
+            almacenamiento_r2.descargar_objeto(remotas[limpio], destino)
+            rutas.append(destino)
     return rutas
+
+
+def _hay_aportadas(nombres):
+    carpeta = _carpeta_aportadas()
+    try:
+        from nucleo import almacenamiento_r2
+        remotas = almacenamiento_r2._leer_mapa(Path(carpeta))
+    except ImportError:
+        remotas = {}
+    return any(os.path.isfile(os.path.join(carpeta, os.path.basename(str(nombre or ""))))
+               or remotas.get(os.path.basename(str(nombre or "")))
+               for nombre in nombres or [])
 
 
 def _carpeta_aportadas_de(ctx):
@@ -7238,6 +7357,13 @@ def _aportadas_del_taller(ctx):
     dio una persona. Cada cosa en su sitio.
     """
     carpeta = _carpeta_aportadas_de(ctx)
+    try:
+        from nucleo import almacenamiento_r2
+        materializada = almacenamiento_r2.materializar_directorio(carpeta)
+        if materializada:
+            carpeta = materializada
+    except ImportError:
+        pass
     if not os.path.isdir(carpeta):
         return []
     return [os.path.join(carpeta, n) for n in sorted(os.listdir(carpeta))
@@ -7271,6 +7397,24 @@ def _sembrar_aportadas(ctx, encargo):
             os.remove(ruta)
         except OSError:
             pass            # que no se vacie el buzon no puede tumbar la tanda
+        if os.path.basename(os.path.dirname(ruta)).startswith("delta-upload-"):
+            shutil.rmtree(os.path.dirname(ruta), ignore_errors=True)
+    try:
+        from nucleo import almacenamiento_r2
+        almacenamiento_r2.guardar_imagenes_directorio(
+            ctx.proyecto, "estilo", destino)
+        # El buzón ya se copió al taller: retirar sus referencias remotas.
+        origen = _carpeta_aportadas()
+        mapa = almacenamiento_r2._leer_mapa(Path(origen))
+        for nombre in encargo.get("estilo_imagenes") or []:
+            key = mapa.pop(os.path.basename(str(nombre or "")), None)
+            if key:
+                almacenamiento_r2.borrar_objeto(key)
+        almacenamiento_r2.escribir_json(
+            str(Path(origen) / almacenamiento_r2.NOMBRE_MANIFIESTO_R2),
+            {"objetos": mapa})
+    except ImportError:
+        pass
     return dentro
 
 
@@ -7312,8 +7456,22 @@ async def subir_imagenes_light(peticion: Request):
         # segundo se llevaria al primero por delante
         sello = uuid.uuid4().hex[:12]
         nombre = f"{sello}{extension}"
-        with open(os.path.join(carpeta, nombre), "wb") as fh:
-            fh.write(contenido)
+        try:
+            from nucleo import almacenamiento_r2
+            if almacenamiento_r2.r2_disponible():
+                key = f"as-video-studio/_subidas/{uuid.uuid4().hex}.webp"
+                almacenamiento_r2.subir_imagen(contenido, key)
+                mapa = almacenamiento_r2._leer_mapa(Path(carpeta))
+                mapa[nombre] = key
+                almacenamiento_r2.escribir_json(
+                    os.path.join(carpeta, almacenamiento_r2.NOMBRE_MANIFIESTO_R2),
+                    {"objetos": mapa})
+            else:
+                with open(os.path.join(carpeta, nombre), "wb") as fh:
+                    fh.write(contenido)
+        except Exception as fallo:  # noqa: BLE001
+            avisos.append(f"No se pudo guardar «{origen}» en R2: {fallo}")
+            continue
         guardadas.append({"nombre": nombre, "origen": origen,
                           "bytes": len(contenido)})
     if not guardadas and avisos:
@@ -7325,6 +7483,15 @@ async def subir_imagenes_light(peticion: Request):
 @app.get("/api/presets-light/imagenes/{nombre}")
 def servir_imagen_light(nombre: str, peticion: Request):
     """La miniatura de una imagen que espera en el buzon."""
+    carpeta = _carpeta_aportadas()
+    try:
+        from nucleo import almacenamiento_r2
+        key = almacenamiento_r2._leer_mapa(Path(carpeta)).get(
+            os.path.basename(nombre))
+        if key:
+            return RedirectResponse(almacenamiento_r2.url_publica(key), status_code=307)
+    except ImportError:
+        pass
     rutas = _rutas_aportadas([nombre])
     if not rutas:
         raise ErrorApi(404, f"esa imagen no esta: {nombre}")
@@ -7334,6 +7501,19 @@ def servir_imagen_light(nombre: str, peticion: Request):
 @app.delete("/api/presets-light/imagenes/{nombre}")
 def borrar_imagen_light(nombre: str):
     """Quita una imagen de la carpeta de espera. Quitarla de la lista es esto."""
+    carpeta = _carpeta_aportadas()
+    try:
+        from nucleo import almacenamiento_r2
+        mapa = almacenamiento_r2._leer_mapa(Path(carpeta))
+        key = mapa.pop(os.path.basename(nombre), None)
+        if key:
+            almacenamiento_r2.borrar_objeto(key)
+            almacenamiento_r2.escribir_json(
+                os.path.join(carpeta, almacenamiento_r2.NOMBRE_MANIFIESTO_R2),
+                {"objetos": mapa})
+            return {"borrada": os.path.basename(nombre)}
+    except ImportError:
+        pass
     rutas = _rutas_aportadas([nombre])
     if not rutas:
         raise ErrorApi(404, f"esa imagen ya no esta: {nombre}")
@@ -7945,7 +8125,8 @@ def _correr_preset_light(avisar, ctx, encargo, solo, preset_id, retomar=False,
 
             avisar_tarea(0.0, "")
             arranque = time.time()
-            resultado = _LIGHT_QUE_HACE[ficha["id"]](avisar_tarea, ctx, encargo)
+            with PASOS_MODULOS.medios.contexto_remoto():
+                resultado = _LIGHT_QUE_HACE[ficha["id"]](avisar_tarea, ctx, encargo)
             with cerrojo:
                 salida["tareas"].append({"tarea": ficha["id"],
                                          "segundos": round(time.time() - arranque, 1)})
@@ -8224,7 +8405,7 @@ def crear_preset_light(cuerpo: dict = Body(default=None)):
     datos = _cuerpo(cuerpo)
     ctx = _taller_para_retomar(datos)
     retomar = ctx is not None
-    imagenes_nuevas = bool(_rutas_aportadas(datos.get("estilo_imagenes")))
+    imagenes_nuevas = _hay_aportadas(datos.get("estilo_imagenes"))
     encargo = _encargo_o_400(_con_imagenes_del_taller(datos, ctx))
     rehacer = set()
     if retomar:
@@ -8872,7 +9053,14 @@ def _receta_de_video(ctx, pestana, datos=None):
     if ctx.proyecto.config.get(CONFIG_VIDEO_LIGHT) \
             or not ctx.proyecto.version_activa("assets"):
         pedidas.setdefault("direccion", True)
-    return recetas.resolver(pestana, datos.get("receta"), pedidas)
+    receta = recetas.resolver(pestana, datos.get("receta"), pedidas)
+    guion = ctx.estado.params("guion") or {}
+    if guion.get("perfil") == "delta_corto":
+        ajuste = {k: guion[k] for k in ("modelo", "esfuerzo") if guion.get(k)}
+        receta["ajustes"] = dict(receta.get("ajustes") or {})
+        for fase in ("guion", "catalogo_visual", "plan_cartelas", "direccion"):
+            receta["ajustes"][fase] = ajuste
+    return receta
 
 
 def _planos_previstos(ctx):
@@ -9158,7 +9346,8 @@ def _segundos_de_tarea(ctx, tarea, planos, palabras, reparto=None,
         # el corte de cartelas, la direccion-- no rehacen las unidades del paso:
         # hacen lo suyo entero o no se hacen, y tienen su propio historial
         # medido. Lo que se escala mas abajo son las que SON el paso.
-        ajuste = _ajuste_de_fase(_receta_de_video(ctx, tarea["pestana"]), fase)
+        ajuste = (_ajuste_cli(ctx.estado.params("guion") or {}) if fase == "guion"
+                  else _ajuste_de_fase(_receta_de_video(ctx, tarea["pestana"]), fase))
         return float(ESTADISTICAS.estimar(
             fase, tamano=_tamano_para(fase, planos, palabras),
             ajuste={"modelo": ajuste["modelo"],
@@ -9233,12 +9422,16 @@ def _plan_de_generacion(ctx, pestanas, modo="pendientes", datos=None):
                 "segundos": round(segundos, 1)})
         pendientes = [t for t in tareas if t["se_hace"]]
         segundos = round(sum(t["segundos"] for t in pendientes), 1)
+        comprobar = [{"id": t["id"]} for t in pendientes]
+        # Si el guion se genera antes dentro de esta cadena, escenarios podrá
+        # leerlo al llegar a la fase de imagen.
+        if any(t["id"] == "guion" and t["se_hace"]
+               for fase in fases for t in fase["tareas"]):
+            comprobar = [t for t in comprobar if t["id"] != "escenarios"]
         fases.append({"pestana": pestana, "tareas": tareas,
                       "pendientes": [t["id"] for t in pendientes],
                       "segundos": segundos, "desde": round(total, 1),
-                      "impedimentos": _impedimentos(
-                          ctx, pestana,
-                          [{"id": t["id"]} for t in pendientes])})
+                      "impedimentos": _impedimentos(ctx, pestana, comprobar)})
         total += segundos
     return {
         "pestanas": list(pestanas), "modo": pedido,
@@ -9641,6 +9834,19 @@ def _sembrar_video_light(ctx, datos):
     """
     avisos = []
     brief, guion = {}, {}
+    if datos.get("perfil") == "delta_corto":
+        if not (ctx.estado.params("brief") or {}).get("instrucciones"):
+            brief["instrucciones"] = (
+                "Delta Labs habla en español rioplatense, con ejemplos concretos, "
+                "frases claras y un cierre que invite a seguir conversando.")
+        guion["perfil"] = "delta_corto"
+        ctx.estado.actualizar_params("render", {"cierre_delta": True})
+        assets = ctx.estado.params("assets") or {}
+        if not assets.get("min_s") and not assets.get("max_s"):
+            ctx.estado.actualizar_params("assets", {"min_s": 2.5, "max_s": 5.0})
+    for clave in ("modelo", "esfuerzo"):
+        if datos.get(clave) is not None:
+            guion[clave] = datos[clave]
     if datos.get("duracion_objetivo_s") is not None:
         brief["duracion_objetivo_s"] = datos["duracion_objetivo_s"]
     # EL FORMATO, junto a la duracion: horizontal o vertical.
@@ -9888,7 +10094,7 @@ def contexto_captura(pid: str, paso: str = Query(default="callouts"),
 
     if paso == "render":
         reproductor = PASOS_MODULOS.p8_render.reproductor(ctx.proyecto)
-        ficha["mp4"] = url_de(ctx.id, reproductor["mp4"], ctx.proyecto.raiz)
+        ficha["mp4"] = _ficha_exportacion(ctx).get("vista")
         ficha["clip"] = url_de(ctx.id, reproductor["clips"].get(ficha.get("escena")),
                                ctx.proyecto.raiz)
         ficha["fps"] = reproductor["fps"]
@@ -10144,108 +10350,49 @@ def aplicar_capturas(pid: str, cuerpo: dict = Body(default=None)):
     }
 
 
-# ---------------------------------------------------------------------- web
-# La interfaz se sirve desde el MISMO origen que la API: app.js pide rutas
-# absolutas (/api/..., /a/...) y desde file:// o desde otro puerto no habria
-# forma de hablar con el servicio sin CORS. Estas dos rutas van las ultimas
-# para no tapar ninguna de las de arriba.
-
-@app.get("/")
-def portada(peticion: Request):
-    """La interfaz del Estudio."""
-    return fichero_web("index.html", peticion)
+# --------------------------------------------------------------- interfaz Python
+# NiceGUI declara la experiencia en Python y conserva esta misma app FastAPI
+# para que las pantallas llamen a los endpoints de generacion existentes.
+from interfaz import estudio as INTERFAZ_ESTUDIO  # noqa: E402,F401
+from nicegui import app as nicegui_app, ui  # noqa: E402
 
 
-#: Rutas que NO son ficheros: son el MODO con el que abrir la interfaz.
-#:
-#: `/light` y `/editor` sirven la misma pagina que `/`, y quien lee el modo es
-#: el navegador (`modoDeLaUrl` en app.js), que ademas lo recuerda. Existen para
-#: poder guardar un enlace directo --y para que el panel de control pueda abrir
-#: el Estudio ya en el modo que toca-- sin tener que entrar y cambiarlo a mano.
-#:
-#: Van aqui y no en el fichero de Caddy porque son de esta aplicacion: el proxy
-#: solo tiene que seguir mandando /estudio/* a este puerto, que es lo que ya
-#: hace. Una regla por modo en el proxy seria repartir la misma decision entre
-#: dos sitios que no se hablan.
-#: Hubo dos modos y la ruta llevaba cual --/estudio/light, /estudio/editor--.
-#: Ahora hay uno, asi que no hay nada que llevar; se siguen ACEPTANDO esos dos
-#: nombres para que un enlace guardado no de 404 y abra la pantalla de siempre.
-MODOS_EN_LA_URL = ("light", "editor")
-
-#: Los assets del front que se sellan en la portada. Son los dos unicos ficheros
-#: que index.html enlaza.
-ASSETS_SELLADOS = ("estilo.css", "app.js")
+async def _limpiar_exportaciones():
+    while True:
+        try:
+            await asyncio.to_thread(exportaciones.limpiar)
+        except OSError:
+            traceback.print_exc()
+        await asyncio.sleep(60)
 
 
-def _sello_asset(nombre):
-    """Sello corto del asset: cambia cuando cambia el fichero, y solo entonces."""
-    marca = _sello_fichero(os.path.join(RAIZ_WEB, nombre))
-    return _huella_corta(marca) if marca else "0"
+_limpieza_exportaciones = None
 
 
-def _huella_corta(valor):
-    return hashlib.sha256(repr(valor).encode("utf-8")).hexdigest()[:10]
+def _iniciar_limpieza_exportaciones():
+    global _limpieza_exportaciones
+    _limpieza_exportaciones = asyncio.create_task(_limpiar_exportaciones())
 
 
-def _portada_sellada():
-    """index.html con `?v=<sello>` en los dos assets que enlaza.
-
-    El sello sale del propio fichero (mtime + tamano), asi que cambia SOLO
-    cuando el asset cambia. Eso es lo que permite servir app.js y estilo.css con
-    cache de un ano: la URL nueva es un recurso nuevo, y la vieja ya no la pide
-    nadie. Sin sello no se puede cachear fuerte -- congelaria a los usuarios en
-    un front viejo sin forma de invalidarlo desde el servidor --, y por eso hasta
-    ahora los 957 KB de app.js se revalidaban en CADA carga de la pagina.
-
-    La portada en si NO se cachea: es la que trae los sellos nuevos.
-    """
-    with open(os.path.join(RAIZ_WEB, "index.html"), encoding="utf-8") as fh:
-        html = fh.read()
-    for nombre in ASSETS_SELLADOS:
-        sello = _sello_asset(nombre)
-        # solo la referencia literal del enlace, y una vez: asi no se toca
-        # ninguna otra aparicion del nombre dentro del documento
-        html = html.replace(f'"{nombre}"', f'"{nombre}?v={sello}"', 1)
-    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+async def _detener_limpieza_exportaciones():
+    if _limpieza_exportaciones is not None:
+        _limpieza_exportaciones.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _limpieza_exportaciones
 
 
-@app.get("/{fichero}")
-def fichero_web(fichero: str, peticion: Request):
-    """Sirve un fichero suelto de web/ (app.js, estilo.css...)."""
-    nombre = str(fichero or "")
-    if nombre in MODOS_EN_LA_URL:
-        nombre = "index.html"
-    # web/ es plano: aceptar solo un nombre de fichero deja fuera cualquier
-    # forma de subir de carpeta antes incluso de tocar el disco
-    if not FICHERO_WEB.match(nombre) or nombre in (".", ".."):
-        raise ErrorApi(404, f"no existe: {fichero}")
-    destino = os.path.join(RAIZ_WEB, nombre)
-    if not os.path.isfile(destino):
-        raise ErrorApi(404, f"no existe: {fichero}")
-    if nombre == "index.html":
-        return _portada_sellada()
-    # UN ASSET PEDIDO CON SU SELLO ES INMUTABLE. La portada solo pone el `?v=`
-    # que corresponde al fichero que hay ahora, asi que si el navegador pide ESE
-    # sello, lo que reciba no va a cambiar nunca: se puede guardar un ano y no
-    # volver a preguntar. Sin esto, app.js (957 KB) se revalidaba en cada carga
-    # -- un viaje de ida y vuelta entero, y con ~235 ms de latencia se nota.
-    #
-    # Se comprueba que el sello COINCIDA con el del fichero: un `?v=` viejo (una
-    # pestana que lleva dias abierta, un enlace guardado) no puede llevarse la
-    # cabecera de inmutable, o se quedaria con esa respuesta para siempre.
-    if nombre in ASSETS_SELLADOS:
-        pedido = peticion.query_params.get("v")
-        if pedido and pedido == _sello_asset(nombre):
-            return FileResponse(destino, media_type=_tipo_de(destino), headers={
-                "Cache-Control": "public, max-age=31536000, immutable",
-            })
-    return servir_fichero(peticion, destino)
+nicegui_app.on_startup(_iniciar_limpieza_exportaciones)
+nicegui_app.on_shutdown(_detener_limpieza_exportaciones)
+
+ui.run_with(app, title="Delta Labs Video Studio",
+            favicon='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#541bce"/><path d="M15 49 34 12l19 37H40L34 36l-7 13z" fill="white"/></svg>',
+            language="es", tailwind=True, show_welcome_message=False)
 
 
 # ------------------------------------------------------------------------ main
 
 def main():
-    parser = argparse.ArgumentParser(description="Servicio HTTP del Estudio de Video")
+    parser = argparse.ArgumentParser(description="Delta Labs Video Studio")
     parser.add_argument("--puerto", type=int, default=8020)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--proyectos", default=None,
@@ -10257,9 +10404,10 @@ def main():
     # (pasos/mcp_estudio.py): el CLI arranca ese servidor como proceso hijo y
     # el hijo vuelve a hablar con este mismo proceso por HTTP.
     os.environ.setdefault("ESTUDIO_API", f"http://127.0.0.1:{argumentos.puerto}")
+    os.environ.setdefault("DELTA_STUDIO_API", f"http://127.0.0.1:{argumentos.puerto}")
 
     import uvicorn
-    print(f"Estudio de Video en http://{argumentos.host}:{argumentos.puerto}")
+    print(f"Delta Labs Video Studio en http://{argumentos.host}:{argumentos.puerto}")
     print(f"proyectos en {raiz_proyectos()}")
     if ERROR_PASOS:
         print(f"AVISO: los pasos no se han cargado -> {ERROR_PASOS}")

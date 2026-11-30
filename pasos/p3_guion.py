@@ -131,6 +131,7 @@ TIEMPO_BASE_S = 420
 UMBRAL_REINTENTO_BASE_S = 120
 
 PARAMS_POR_DEFECTO = {
+    "perfil": "",
     "prompt_general": "",
     "regenerar_desde_cero": False,
     # El ajuste por defecto de cada fase vive en cli_codex.POR_FASE, elegido
@@ -613,11 +614,22 @@ def _instruccion(transcript, metadatos, brief, anterior, opciones, correcciones,
         "Un video no es una lista de datos buenos: es UN RELATO con unas pocas "
         "paradas, y cada parada existe porque la anterior la pide.",
         "",
-        "  - POCOS TEMAS Y BIEN CONTADOS. Elige unas pocas paradas para todo el "
+        ("  - UNA IDEA POR PIEZA. Abre con una situación o acción reconocible "
+         "en el primer segundo. Desarrolla una sola historia en dos o tres "
+         "momentos con una consecuencia visible. Cierra con un remate o una "
+         "invitación concreta acorde al tema. La narración debe sonar natural "
+         "en español rioplatense si ese es el idioma elegido. Puedes imaginar "
+         "un caso si se entiende que es un ejemplo. Usa solo datos confirmados "
+         "por el material para cifras, logros y promesas de Delta Labs. "
+         "Piensa en acciones que se puedan ilustrar, cambios de escala y "
+         "reacciones que se lean en una pantalla chica."
+         if opciones["perfil"] == "delta_corto" and not opciones["guion_propio"]
+         else
+         "  - POCOS TEMAS Y BIEN CONTADOS. Elige unas pocas paradas para todo el "
         "video --cuatro o seis, no doce-- y quedate ahi. Cada una se lleva "
         "varios bloques seguidos y se explica con calma: el dato, que significa "
         "y por que importa. Un tema que se despacha en un bloque y no vuelve no "
-        "era un tema, era un dato suelto.",
+         "era un tema, era un dato suelto."),
         "  - EL ORDEN ES UN ARGUMENTO. Cada parada se apoya en la anterior: la "
         "primera deja una pregunta que contesta la segunda. Si puedes cambiar "
         "dos paradas de sitio y el video sigue funcionando igual, no hay "

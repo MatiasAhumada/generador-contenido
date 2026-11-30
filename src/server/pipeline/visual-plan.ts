@@ -1,0 +1,155 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { asJsonObject } from "@/server/domain/json";
+import { canonicalJson } from "@/server/domain/legacy-json";
+import { cardSchema, composition, graphicsOptions, imageOptions, sceneSchema, transition, unitFor, unitsOf, visualFeedback, type Composition, type Scene } from "@/server/domain/visual";
+import type { ProjectDetails } from "@/server/repository/project.repository";
+import { StageFailure } from "@/server/errors/job-errors";
+import { wordMark } from "@/server/providers/cartesia";
+import { readBlob } from "@/server/storage/media";
+import { projectArtifact, stepOutputs, stepParams } from "./context";
+
+const audioSchema = z.object({ pista: z.string().min(1), duracion: z.number().positive().max(7200),
+  bloques: z.array(z.object({ id: z.string(), texto: z.string(), t_in: z.number().nullish(), t_out: z.number().nullish() })).max(1200),
+  palabras: z.array(wordMark).max(90_000).default([]),
+});
+const maxSceneSeconds = z.number().min(2).max(30).default(8);
+const sceneArray = z.array(sceneSchema).min(1).max(600);
+const compositionArray = z.array(composition).min(1).max(600);
+
+export function visualHash(value: unknown) {
+  return createHash("sha256").update(canonicalJson(asJsonObject(value))).digest("hex");
+}
+
+export async function sourceAudio(project: ProjectDetails) {
+  const reviewed = audioSchema.safeParse(stepOutputs(project, "revision_audio"));
+  const original = audioSchema.safeParse(stepOutputs(project, "voz"));
+  const review = project.steps.find((row) => row.key === "revision_audio");
+  const voice = project.steps.find((row) => row.key === "voz");
+  if (reviewed.success && review?.activeNumber && (review.versions.find((version) => version.number === review.activeNumber)?.createdAt.getTime() ?? 0) >=
+    (voice?.versions.find((version) => version.number === voice.activeNumber)?.createdAt.getTime() ?? 0)) return reviewed.data;
+  if (original.success) return original.data;
+  for (const key of ["revision_audio", "voz"] as const) {
+    const step = project.steps.find((row) => row.key === key);
+    if (!step?.activeNumber) continue;
+    const path = `pasos/${key}/v${step.activeNumber}/`;
+    const outputs = asJsonObject(step.outputs);
+    const metaPath = project.files.find((file) => file.path === `${path}audio_meta.json`)?.path;
+    const declared = z.string().safeParse(outputs.pista ?? outputs.wav).data?.replace(/\\/g, "/");
+    const found = project.files.find((file) => file.path.startsWith(path) && file.path.endsWith(".wav"));
+    const audioPath = declared && project.files.some((file) => file.path === declared || declared.endsWith(`/${file.path}`)) ? declared : found?.path;
+    if (!metaPath || !audioPath) continue;
+    const metadata = await projectArtifact({ project }, metaPath);
+    const source = asJsonObject(JSON.parse((await readBlob(metadata.checksum)).toString("utf8")));
+    const mapped = audioSchema.safeParse({ ...source, pista: audioPath });
+    if (mapped.success) return mapped.data;
+  }
+  throw new StageFailure("VISUAL_AUDIO_REQUIRED", "El montaje necesita una toma de voz con marcas válidas.");
+}
+
+export function projectFormat(project: ProjectDetails) {
+  const brief = stepParams(project, "brief");
+  if (brief.formato !== "horizontal" && brief.formato !== "vertical") {
+    const historical = z.tuple([z.number(), z.number()]).safeParse(stepParams(project, "render").resolucion ?? stepOutputs(project, "render").resolucion);
+    if (historical.success) return historical.data[0] > historical.data[1] ? "horizontal" : "vertical";
+  }
+  return brief.formato === "horizontal" ? "horizontal" : "vertical";
+}
+
+export async function planScenes(project: ProjectDetails, references: string[], mode: string, units?: Map<string, string[]>): Promise<Scene[]> {
+  const audio = await sourceAudio(project);
+  const params = stepParams(project, "assets");
+  const options = imageOptions(params);
+  const unitOptions = unitsOf(params.unidades);
+  const threshold = maxSceneSeconds.parse(params.max_s);
+  const blocks = audio.bloques.filter((block) => block.t_in != null && block.t_out != null);
+  if (!blocks.length) throw new StageFailure("VISUAL_NO_TIMINGS", "La voz no contiene bloques con tiempos para montar.");
+  const scenes: Scene[] = [];
+  for (const [index, block] of blocks.entries()) {
+    let start = 0;
+    if (index) start = Math.max(0, block.t_in ?? 0);
+    const next = blocks[index + 1]?.t_in ?? audio.duracion;
+    const end = Math.min(audio.duracion, next);
+    if (end - start < 0.05) continue;
+    const count = Math.ceil((end - start) / threshold);
+    for (let segment = 0; segment < count; segment++) {
+      const id = `S${String(scenes.length + 1).padStart(3, "0")}`;
+      const from = start + (end - start) * segment / count;
+      const until = start + (end - start) * (segment + 1) / count;
+      const marked = audio.palabras.filter((mark) => mark.s >= from && mark.s < until).map((mark) => mark.w).join(" ");
+      const text = marked || block.texto;
+      const unit = unitFor(unitOptions, id);
+      const script = z.string().safeParse(unit.redactor).data ?? options.redactor[id];
+      const hint = z.string().safeParse(unit.direccion).data ?? options.direccion[id];
+      const direction = script || hint || "";
+      const cartela = Object.hasOwn(unit, "cartela") ? cardSchema.safeParse(unit.cartela).data : options.cartelas[id];
+      const fingerprint = visualHash({ id, text, direction, cartela: cartela ?? null, mode, ref: [...references, ...(units?.get(id) ?? [])],
+        style: options.guia, instructions: options.instrucciones, catalog: options.catalogo,
+        model: options.modelo_openrouter, resolution: options.resolution, format: projectFormat(project), intento: unit.intento ?? null,
+        feedback: [...visualFeedback(params.feedback), ...visualFeedback(unit.feedback)] });
+      scenes.push({ id, bloque: block.id, t_in: from, t_out: until, texto: text, direccion: direction, huella: fingerprint,
+        ...(cartela && { cartela }) });
+    }
+  }
+  return sceneArray.parse(scenes);
+}
+
+export function storedScenes(project: ProjectDetails) {
+  return sceneArray.safeParse(stepOutputs(project, "assets").escenas);
+}
+
+const olderPlan = z.object({ escenas: z.array(z.object({ id: z.string(), narracion: z.string().default(""), t_in: z.number(), t_out: z.number(),
+  origen: z.object({ bloque: z.string().optional() }).optional(), cartela: z.record(z.string(), z.json()).nullish() })).min(1).max(600) });
+
+export async function loadScenes(project: ProjectDetails): Promise<Scene[]> {
+  const saved = storedScenes(project);
+  if (saved.success) return saved.data;
+  const step = project.steps.find((row) => row.key === "assets");
+  if (!step?.activeNumber) return [];
+  const path = `pasos/assets/v${step.activeNumber}`;
+  if (!project.files.some((file) => file.path === `${path}/plan.json`)) return [];
+  const artifact = await projectArtifact({ project }, `${path}/plan.json`);
+  const plan = olderPlan.safeParse(JSON.parse((await readBlob(artifact.checksum)).toString("utf8")));
+  if (!plan.success) return [];
+  const inventory = new Set(project.files.map((file) => file.path));
+  return plan.data.escenas.map((scene) => {
+    const image = ["webp", "png", "jpg", "jpeg"].map((extension) => `${path}/escenas/${scene.id}.${extension}`).find((file) => inventory.has(file));
+    const card = cardSchema.safeParse(scene.cartela ?? {});
+    return sceneSchema.parse({ id: scene.id, bloque: scene.origen?.bloque || scene.id, t_in: scene.t_in, t_out: scene.t_out,
+      texto: scene.narracion, direccion: "", huella: visualHash({ legacy: path, id: scene.id, image: image ?? null }),
+      ...(image && { imagen: image }), ...(card.success && { cartela: card.data }) });
+  });
+}
+
+export function storedCompositions(project: ProjectDetails) {
+  return compositionArray.safeParse(stepOutputs(project, "callouts").escenas);
+}
+
+export async function composeScenes(project: ProjectDetails): Promise<Composition[]> {
+  const scenes = await loadScenes(project);
+  if (!scenes.length) throw new StageFailure("MISSING_SCENES", "Generá las imágenes antes de componer los planos.");
+  const params = stepParams(project, "callouts");
+  const graphics = graphicsOptions.parse(params);
+  const unitOptions = unitsOf(params.unidades);
+  const audio = await sourceAudio(project);
+  return scenes.map((scene) => {
+    const unit = unitFor(unitOptions, scene.id);
+    const marks = audio.palabras.filter((word) => word.s >= scene.t_in && word.s < scene.t_out);
+    const captions: Composition["subtitulos"] = [];
+    if (graphics.subtitulos) {
+      for (let i = 0; i < marks.length; i += 5) {
+        const group = marks.slice(i, i + 5);
+        const end = Math.min(scene.t_out, Math.max(group.at(-1)?.e ?? group[0].e, group[0].s + 0.12));
+        const text = group.map((word) => word.w).join(" ").slice(0, 200);
+        if (end > group[0].s && text) captions.push({ t_in: group[0].s, t_out: end, texto: text });
+      }
+      const corrected = z.string().trim().max(200).safeParse(unit.subtitulo).data;
+      if (corrected !== undefined) {
+        captions.length = 0;
+        if (corrected) captions.push({ t_in: scene.t_in, t_out: scene.t_out, texto: corrected });
+      }
+    }
+    return { ...scene, subtitulos: captions, rotulo: z.string().max(100).safeParse(unit.rotulo).data ?? graphics.rotulos[scene.id] ?? "",
+      transicion: transition.safeParse(unit.transicion).data ?? graphics.transicion };
+  });
+}

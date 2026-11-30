@@ -1,4 +1,4 @@
-# Instalar AS Video Studio en tu servidor
+# Instalar Delta Labs Video Studio en tu servidor
 
 Esto deja el estudio funcionando en un VPS, con su dirección web, su candado y su
 contraseña. **Son tres pasos y unos cinco minutos**, y no hace falta saber nada
@@ -18,8 +18,8 @@ de servidores: se pega una línea y se espera.
 
 **Del VPS, lo que importa**: 8 GB de memoria y 4 núcleos como mínimo. Con 8
 núcleos el montaje del vídeo va casi el doble de rápido (medido: 7 minutos
-frente a 11 para un vídeo de dos minutos y medio). Y espacio: un vídeo largo con
-todas sus versiones puede ocupar decenas de gigas.
+frente a 11 para un vídeo de dos minutos y medio). Reservá espacio temporal para
+el montaje y la descarga del MP4, además de espacio para los recursos del proyecto.
 
 **El coste de generación depende** de la duración, el número de planos, las
 referencias que acompaña cada imagen y la calidad elegida. El estudio estima el

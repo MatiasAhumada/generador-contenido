@@ -1,0 +1,12 @@
+export const SESSION_COOKIE = "delta_studio_session";
+export const TOKEN_BYTES = 32;
+export const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const SESSION_TTL_SECONDS = 12 * 60 * 60;
+export const ANONYMOUS_TTL_SECONDS = 15 * 60;
+export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+export const LOGIN_MAX_ATTEMPTS = 20;
+export const LOGIN_MAX_FAILURES = 8;
+export const LOGIN_BUCKET = "portal";
+export const MAX_CONCURRENT_PASSWORD_CHECKS = 2;
+export const CSRF_HEADER = "x-csrf-token";
+export const LOCAL_ORIGIN = "http://127.0.0.1:3000";

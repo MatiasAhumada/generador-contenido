@@ -1,0 +1,325 @@
+{
+  "pestanas": [
+    {
+      "id": "origen",
+      "tareas": [
+        {
+          "id": "ingesta",
+          "nombre": "El material de origen",
+          "paso": "ingesta",
+          "necesita": [],
+          "cuesta": false,
+          "opcional": false,
+          "fase": null,
+          "porque": "lee el material que has escrito y lo parte en párrafos",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Leyendo el material"
+        }
+      ],
+      "tandas": [
+        [
+          "ingesta"
+        ]
+      ]
+    },
+    {
+      "id": "guion",
+      "tareas": [
+        {
+          "id": "brief",
+          "nombre": "El presupuesto de palabras",
+          "paso": "brief",
+          "necesita": [],
+          "cuesta": false,
+          "opcional": false,
+          "fase": null,
+          "porque": "cuenta cuántas palabras caben en la duración que has pedido",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Midiendo el vídeo"
+        },
+        {
+          "id": "guion",
+          "nombre": "El guion",
+          "paso": "guion",
+          "necesita": [
+            "brief"
+          ],
+          "cuesta": true,
+          "opcional": false,
+          "fase": "guion",
+          "porque": "redacta el guion con las instrucciones del brief",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Escribiendo la historia"
+        }
+      ],
+      "tandas": [
+        [
+          "brief"
+        ],
+        [
+          "guion"
+        ]
+      ]
+    },
+    {
+      "id": "voz",
+      "tareas": [
+        {
+          "id": "voz",
+          "nombre": "La locución",
+          "paso": "voz",
+          "necesita": [],
+          "cuesta": true,
+          "opcional": false,
+          "fase": null,
+          "porque": "sintetiza la toma completa con la voz elegida",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Poniéndole voz"
+        },
+        {
+          "id": "revision_audio",
+          "nombre": "La revisión por secciones",
+          "paso": "revision_audio",
+          "necesita": [
+            "voz"
+          ],
+          "cuesta": false,
+          "opcional": false,
+          "fase": null,
+          "porque": "alinea el guion con el audio para poder escucharlo por secciones",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Escuchando la narración"
+        }
+      ],
+      "tandas": [
+        [
+          "voz"
+        ],
+        [
+          "revision_audio"
+        ]
+      ]
+    },
+    {
+      "id": "video",
+      "tareas": [
+        {
+          "id": "escenarios",
+          "nombre": "El reparto y los sitios",
+          "paso": "assets",
+          "necesita": [],
+          "cuesta": true,
+          "opcional": false,
+          "fase": "catalogo_visual",
+          "porque": "deduce quién sale, dónde ocurre y qué se ve en cada tramo",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Entendiendo el concepto visual"
+        },
+        {
+          "id": "guia_estilo",
+          "nombre": "La guía de estilo",
+          "paso": "assets",
+          "necesita": [],
+          "cuesta": true,
+          "opcional": true,
+          "fase": "guia_estilo",
+          "porque": "describe por escrito cómo tiene que verse el vídeo, mirando los fotogramas de referencia",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Definiendo la estética"
+        },
+        {
+          "id": "corte",
+          "nombre": "El corte en planos",
+          "paso": "assets",
+          "necesita": [
+            "escenarios"
+          ],
+          "cuesta": false,
+          "opcional": false,
+          "fase": null,
+          "porque": "reparte la narración en planos con las marcas de la voz: es lo que las cartelas y la dirección necesitan saber para decidir plano a plano. No llama a ningún modelo",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Repartiendo el relato en escenas"
+        },
+        {
+          "id": "plan_cartelas",
+          "nombre": "Las cartelas",
+          "paso": "assets",
+          "necesita": [
+            "escenarios",
+            "corte"
+          ],
+          "cuesta": true,
+          "opcional": true,
+          "fase": "plan_cartelas",
+          "porque": "un plano que va a ser cartela NO se genera: decidirlo después sería pagar una imagen para tirarla",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Eligiendo los momentos de texto"
+        },
+        {
+          "id": "direccion",
+          "nombre": "La dirección de cada plano",
+          "paso": "assets",
+          "necesita": [
+            "escenarios",
+            "corte",
+            "plan_cartelas"
+          ],
+          "cuesta": true,
+          "opcional": true,
+          "fase": "direccion",
+          "porque": "el sitio y la accion del tramo son los mismos para varios planos seguidos: esto es lo unico que los distingue",
+          "familia": null,
+          "de_fabrica": false,
+          "publico": "Imaginando cada escena"
+        },
+        {
+          "id": "piezas",
+          "nombre": "Los personajes y las piezas",
+          "paso": "assets",
+          "necesita": [
+            "escenarios",
+            "guia_estilo",
+            "corte",
+            "plan_cartelas"
+          ],
+          "cuesta": true,
+          "opcional": true,
+          "fase": null,
+          "porque": "las hojas de personaje y los mapas que luego usan los planos",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Creando los personajes"
+        },
+        {
+          "id": "assets",
+          "nombre": "Los planos",
+          "paso": "assets",
+          "necesita": [
+            "escenarios",
+            "guia_estilo",
+            "corte",
+            "plan_cartelas",
+            "direccion",
+            "piezas"
+          ],
+          "cuesta": true,
+          "opcional": false,
+          "fase": null,
+          "porque": "es la parte cara: una imagen por plano",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Dibujando las escenas"
+        },
+        {
+          "id": "callouts",
+          "nombre": "Los subtítulos y el movimiento",
+          "paso": "callouts",
+          "necesita": [
+            "assets"
+          ],
+          "cuesta": false,
+          "opcional": false,
+          "fase": null,
+          "porque": "escribe los subtítulos con la voz y calcula el movimiento de cámara: no llama a ningún modelo",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Sincronizando texto y movimiento"
+        }
+      ],
+      "tandas": [
+        [
+          "escenarios",
+          "guia_estilo"
+        ],
+        [
+          "corte"
+        ],
+        [
+          "plan_cartelas"
+        ],
+        [
+          "direccion",
+          "piezas"
+        ],
+        [
+          "assets"
+        ],
+        [
+          "callouts"
+        ]
+      ]
+    },
+    {
+      "id": "render",
+      "tareas": [
+        {
+          "id": "banda_sonora",
+          "nombre": "La banda sonora",
+          "paso": "render",
+          "necesita": [],
+          "cuesta": false,
+          "opcional": true,
+          "fase": null,
+          "porque": "busca la música de cada tramo en Jamendo y la baja al banco",
+          "familia": "sonido",
+          "de_fabrica": true,
+          "publico": "Eligiendo la música"
+        },
+        {
+          "id": "efectos",
+          "nombre": "Los efectos de sonido",
+          "paso": "render",
+          "necesita": [],
+          "cuesta": false,
+          "opcional": true,
+          "fase": null,
+          "porque": "los golpes de transición y las teclas, de Freesound al banco",
+          "familia": "sonido",
+          "de_fabrica": true,
+          "publico": "Añadiendo el sonido"
+        },
+        {
+          "id": "render",
+          "nombre": "El MP4",
+          "paso": "render",
+          "necesita": [
+            "banda_sonora",
+            "efectos"
+          ],
+          "cuesta": false,
+          "opcional": false,
+          "fase": null,
+          "porque": "compone los clips y los muxea con la voz y la banda",
+          "familia": null,
+          "de_fabrica": true,
+          "publico": "Montando el vídeo"
+        }
+      ],
+      "tandas": [
+        [
+          "banda_sonora",
+          "efectos"
+        ],
+        [
+          "render"
+        ]
+      ]
+    }
+  ],
+  "familias": {
+    "sonido": {
+      "nombre": "El sonido",
+      "porque": "lo que se trae de la red para que el MP4 tenga con qué sonar. Se baja una vez al banco del canal y sirve para varios vídeos; renderizar ya no sale a la red."
+    }
+  }
+}

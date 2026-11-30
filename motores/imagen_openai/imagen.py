@@ -21,12 +21,19 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from PIL import Image
+
+if __name__ == "__main__":
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+
+from nucleo.modelos_imagen import (MODELO_POR_DEFECTO, MODELOS_OPENROUTER,
+                                 precio_openrouter, resolucion_openrouter)
 
 API_URL = "https://api.openai.com/v1/images/edits"
 #: SIN ADJUNTOS SE PIDE AQUI. /edits exige al menos una imagen --sin ellas la
@@ -36,10 +43,6 @@ API_URL = "https://api.openai.com/v1/images/edits"
 API_URL_SIN_REFS = "https://api.openai.com/v1/images/generations"
 API_URL_OPENROUTER = "https://openrouter.ai/api/v1/images"
 MODELO = "gpt-image-2"
-MODELOS_OPENROUTER = {
-    "bytedance-seed/seedream-5-0-flash": 0.018,
-    "bytedance-seed/seedream-4.5": 0.04,
-}
 
 PRECIO = {"low": 0.006, "medium": 0.041, "high": 0.165}
 TAMANOS = {"apaisado": "1536x1024", "cuadrado": "1024x1024", "vertical": "1024x1536"}
@@ -764,7 +767,7 @@ def configuracion_actual():
     config = _configuracion_imagen()
     if config["proveedor"] == "openrouter":
         return {"proveedor": "openrouter", "modelo": config["modelo"] or
-                "bytedance-seed/seedream-5-0-flash"}
+                MODELO_POR_DEFECTO}
     return {"proveedor": "openai", "modelo": MODELO}
 
 
@@ -780,23 +783,26 @@ def _generar_openrouter(prompt, referencias, *, quality, tamano, api_key,
                         reintentos):
     config = _configuracion_imagen()
     clave = str(api_key or config["clave"]).strip()
-    modelo = config["modelo"] or "bytedance-seed/seedream-5-0-flash"
+    modelo = config["modelo"] or MODELO_POR_DEFECTO
     if modelo not in MODELOS_OPENROUTER:
         raise RuntimeError(f"modelo OpenRouter no admitido: {modelo}")
     if not clave:
         raise RuntimeError("falta la clave de OpenRouter: Configuración > Imágenes")
-    if len(referencias) > 14:
+    capacidades = MODELOS_OPENROUTER[modelo]
+    if len(referencias) > capacidades["referencias"]:
         raise RuntimeError(
-            f"{modelo} acepta hasta 14 referencias y este plano lleva "
-            f"{len(referencias)}. Reduce las referencias del plano y vuelve a generar.")
+            f"{modelo} acepta hasta {capacidades['referencias']} referencias y este "
+            f"plano lleva {len(referencias)}. Ajusta las referencias o usa Seedream 5.0 Flash.")
     aspectos = {"1536x1024": "3:2", "1024x1536": "2:3",
                 "1024x1024": "1:1"}
     dimensiones = TAMANOS.get(tamano, tamano)
-    resolucion = "1K" if quality == "low" else "2K"
+    resolucion = resolucion_openrouter(quality)
     cuerpo = {"model": modelo, "prompt": prompt, "n": 1,
               "resolution": resolucion,
-              "aspect_ratio": aspectos.get(dimensiones, "auto"),
-              "output_format": "png"}
+              "aspect_ratio": aspectos.get(
+                  dimensiones, "1:1" if capacidades.get("formato") else "auto")}
+    if capacidades.get("formato"):
+        cuerpo["output_format"] = capacidades["formato"]
     if referencias:
         cuerpo["input_references"] = [
             {"type": "image_url", "image_url": {"url": _referencia_data_url(ruta)}}
@@ -810,7 +816,7 @@ def _generar_openrouter(prompt, referencias, *, quality, tamano, api_key,
             API_URL_OPENROUTER,
             headers={"Authorization": f"Bearer {clave}",
                      "Content-Type": "application/json",
-                     "X-Title": "AS Video Studio"},
+                     "X-Title": "Delta Labs Video Studio"},
             json=cuerpo, timeout=600)
         if respuesta.status_code == 200:
             break
@@ -837,7 +843,7 @@ def _generar_openrouter(prompt, referencias, *, quality, tamano, api_key,
     coste = usage.get("cost")
     estimado = coste is None
     if estimado:
-        coste = MODELOS_OPENROUTER[modelo]
+        coste = precio_openrouter(modelo, quality)
     _gasto["usd"] += float(coste)
     _gasto["llamadas"] += 1
     return png, {"segundos": round(time.time() - inicio, 1),

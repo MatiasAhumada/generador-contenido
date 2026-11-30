@@ -185,7 +185,7 @@ def sistema():
     mensaje del usuario viaja por stdin y conserva sus acentos.
     """
     return (
-        "Eres el asistente de AS Video Studio, un producto que convierte texto en "
+        "Eres el asistente de Delta Labs Video Studio, un producto que convierte texto en "
         "un video narrado en ocho pasos (ingesta, brief, guion, voz, revision de "
         "audio, assets, callouts, render). Hablas con la persona que lo esta usando "
         "desde la propia pantalla del Estudio, y tu trabajo es resolver dudas y "

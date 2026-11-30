@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  AS Video Studio — instalador para un VPS con Ubuntu.
+#  Delta Labs Video Studio — instalador para un VPS con Ubuntu.
 #
 #  Se pega UNA linea en la consola del servidor y esto deja el estudio montado,
 #  con su acceso por contrasena y su HTTPS:
@@ -310,10 +310,10 @@ navegador() {
   bien "$("$binario" --version 2>/dev/null | head -1)"
 }
 
-# ---------------------------------------------------- 5. Node y Codex CLI
+# ------------------------------- 5. runtime de Codex CLI (no es el backend)
 
 node_y_codex() {
-  paso "Node y Codex CLI"
+  paso "Codex CLI para el motor de texto"
 
   local mayor=0
   command -v node >/dev/null 2>&1 && mayor="$(node -v | sed 's/^v\([0-9]*\).*/\1/')"
@@ -325,7 +325,9 @@ node_y_codex() {
     apt-get install -y -qq nodejs >/dev/null
   fi
   command -v node >/dev/null || fallo "Node no se ha instalado."
-  bien "node $(node -v)"
+  # Node lo requiere el paquete oficial de Codex CLI; los servicios y la
+  # interfaz propios de Delta Labs se ejecutan con Python.
+  bien "runtime de Codex CLI $(node -v)"
 
   # El guion, los rótulos y el asistente usan Codex CLI con una sesión de
   # ChatGPT. La sesión del servicio se conecta después con `asvs codex-login`.
@@ -392,7 +394,7 @@ descargar_codigo() {
     --exclude='cache/' --exclude='proyectos/' --exclude='banco/' --exclude='secretos/' \
     "$origen/" "$RAIZ/app/"
 
-  # El login es una aplicacion aparte (Node) y vive fuera del arbol del estudio.
+  # El acceso Python vive en su servicio y mantiene datos SQLite independientes.
   rsync -a --delete --exclude='node_modules' --exclude='datos' --exclude='.env' \
     "$RAIZ/app/despliegue/login/" "$RAIZ/login/"
 
@@ -455,6 +457,13 @@ HOME=$RAIZ/home
 # con 4 procesos van 6,75 fotogramas/s y con 8 van 10,40. La regla automatica
 # del estudio pide la mitad de los nucleos y deja media maquina parada.
 ESTUDIO_LOTES=$lotes
+# Cloudflare R2: mismos nombres que los proyectos RG-MIGRA.
+R2_ENDPOINT=
+R2_ACCOUNT_ID=
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_BUCKET_NAME=
+R2_PUBLIC_URL=
 ENTORNO
     bien "entorno escrito (ESTUDIO_LOTES=$lotes)"
   else
@@ -475,9 +484,6 @@ el_login() {
   # EL ESTUDIO NO SABE LO QUE ES UN USUARIO, a proposito: se sirve a quien
   # llame. En una maquina con IP publica eso es cualquiera generando imagenes
   # con tus claves, asi que delante va este portero.
-  ( cd "$RAIZ/login" && npm install --omit=dev --no-audit --no-fund >/dev/null 2>&1 ) \
-    || fallo "no se han podido instalar las librerias del acceso (npm install en $RAIZ/login)."
-
   if [ ! -f "$RAIZ/login/.env" ]; then
     local secreto id_vps esquema="https"
     secreto="$(openssl rand -hex 48 2>/dev/null || head -c 48 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -487,7 +493,6 @@ el_login() {
     id_vps="$(hostname | sed -n 's/^srv\([0-9]\{4,\}\).*/\1/p')"
     [ "${ASVS_SIN_TLS:-0}" = "1" ] && esquema="http"
     cat > "$RAIZ/login/.env" <<ENV
-NODE_ENV=production
 HOST=127.0.0.1
 PORT=$PUERTO_LOGIN
 APP_URL=$esquema://$DOMINIO
@@ -499,7 +504,6 @@ APP_ORIGENES=$esquema://$DOMINIO
 DATA_DIR=$RAIZ/login/datos
 SESSION_SECRET=$secreto
 SECURE_COOKIES=true
-TRUST_PROXY=1
 HOSTINGER_VPS_ID=$id_vps
 ENV
     chmod 600 "$RAIZ/login/.env"
@@ -689,7 +693,7 @@ la_contrasena() {
   # fragil: la cabecera de esa tabla tambien lleva texto.
   local vacio
   vacio="$( cd "$RAIZ/login" && set -a && . ./.env && set +a && \
-            sudo -u "$USUARIO" -E node bin/user.js list 2>/dev/null \
+            sudo -u "$USUARIO" -E "$RAIZ/venv/bin/python" bin/user.py list 2>/dev/null \
             | grep -c 'No hay cuentas' || true )"
   if [ "${vacio:-0}" -eq 0 ]; then
     nota "ya habia una cuenta: no se toca."
@@ -753,7 +757,7 @@ despedida() {
 
   printf '\n%s' "$VERDE"
   printf '  ┌────────────────────────────────────────────────────────────┐\n'
-  printf '  │  AS Video Studio esta listo                                │\n'
+  printf '  │  Delta Labs Video Studio esta listo                         │\n'
   printf '  └────────────────────────────────────────────────────────────┘\n'
   printf '%s\n' "$N"
   printf '   Entra aqui:   %s%s://%s%s\n' "$B" "$ESQUEMA" "$DOMINIO" "$N"
@@ -777,7 +781,7 @@ despedida() {
 ESQUEMA="https"
 
 cabecera() {
-  printf '\n%s  AS Video Studio%s  ·  instalador %s\n' "$B" "$N" "$VERSION_INSTALADOR"
+  printf '\n%s  Delta Labs Video Studio%s  ·  instalador %s\n' "$B" "$N" "$VERSION_INSTALADOR"
   printf '%s  Convierte lo que escribas en un video narrado y animado.%s\n' "$GRIS" "$N"
   printf '%s  Esto tarda unos 5 minutos. No hay que hacer nada mientras.%s\n' "$GRIS" "$N"
 }

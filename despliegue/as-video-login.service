@@ -1,5 +1,5 @@
 [Unit]
-Description=AS Video Studio — el acceso
+Description=Delta Labs Video Studio — acceso
 After=network-online.target
 Wants=network-online.target
 
@@ -9,7 +9,7 @@ User=studio
 Group=studio
 WorkingDirectory=/opt/as-video-studio/login
 EnvironmentFile=/opt/as-video-studio/login/.env
-ExecStart=/usr/bin/node server.js
+ExecStart=/opt/as-video-studio/venv/bin/python servicio.py
 Restart=on-failure
 RestartSec=3
 StandardOutput=journal

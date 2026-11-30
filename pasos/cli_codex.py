@@ -456,7 +456,11 @@ def catalogo():
     return {
         "modelos": [
             {"id": "haiku", "nombre": "Codex Luna",
-             "nota": "gpt-6-luna; el Estudio lo ejecuta con esfuerzo alto"},
+             "nota": MODELOS_CODEX["haiku"]},
+            {"id": "sonnet", "nombre": "Codex Sol",
+             "nota": MODELOS_CODEX["sonnet"]},
+            {"id": "opus", "nombre": "Codex Astra",
+             "nota": MODELOS_CODEX["opus"]},
         ],
         "esfuerzos": [
             {"id": "low", "nombre": "Bajo",

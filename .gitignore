@@ -16,6 +16,8 @@ bitacora_global.jsonl
 # LAS CLAVES. Nunca, y no se arregla borrandolas de un commit: se rotan.
 secretos/
 .env
+.env.*
+!.env.example
 
 # Y lo de Python
 __pycache__/
@@ -28,12 +30,16 @@ venv/
 *.tmp
 estado.roto.*
 
-# Lo del acceso (Node): las librerias se instalan en el servidor, y su base de
-# datos y su .env son de cada instalacion.
-despliegue/login/node_modules/
+# La base de datos y el .env de acceso pertenecen a cada instalación.
 despliegue/login/datos/
 node_modules/
 .claude/
+
+# Next.js y Prisma
+/.next/
+/next-env.d.ts
+/src/generated/prisma/
+*.tsbuildinfo
 
 # NOTAS INTERNAS de quien lo desarrolla (estado, despliegues, cuentas): se
 # quedan en su maquina y no viajan en el repositorio publico.

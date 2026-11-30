@@ -7,7 +7,7 @@ instalarlo no hace falta leer nada de aquí: está en [INSTALAR.md](../INSTALAR.
 
 ```
 nginx (443, con el certificado de Let's Encrypt)
-├── /login /api/{csrf,login,logout,me,health} /css/ /js/ /assets/  →  el acceso (Node, :3000)
+├── /login /api/{csrf,login,logout,me,health} /assets/            →  el acceso Python (:3000)
 ├── = /_auth   (interna, en CADA petición)                         →  el acceso :3000/api/_auth
 └── /  (todo lo demás)  → auth_request → si hay sesión             →  el estudio (Python, :8110)
                                        → si no la hay              →  302 a /login
@@ -29,7 +29,7 @@ la vez y el cortafuegos sólo deja entrar por el 80 y el 443.
 /opt/as-video-studio/
 ├── app/            el código (se reemplaza entero al actualizar)
 ├── venv/           Python y sus librerías
-├── login/          el acceso (Node) + su .env y su base de datos
+├── login/          el acceso Python + su .env y su base de datos
 ├── datos/          TUS COSAS: proyectos, estilos, claves, gasto, ajustes
 │   ├── entorno     qué variable manda cada cosa a su sitio
 │   └── secretos/   claves de OpenAI, Cartesia, Jamendo y FreeSound (chmod 700)
@@ -125,7 +125,7 @@ que acordarse de los tres sitios del punto 4.
 | `estudio-edge` | el envoltorio del navegador |
 | `estudio-clave` | ver y cambiar la contraseña de acceso, desde la consola |
 | `asvs` | el mando: estado, registro, actualizar, https |
-| `login/` | la aplicación del acceso (Node) |
+| `login/` | el servicio Python de acceso |
 
 ## Probar un cambio antes de publicarlo
 

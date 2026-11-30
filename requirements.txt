@@ -1,4 +1,4 @@
-# Lo que necesita AS Video Studio para arrancar, con version fija.
+# Lo que necesita Delta Labs Video Studio para arrancar, con version fija.
 #
 # POR QUE FIJA Y NO "lo ultimo": esto se instala en la maquina de otra persona,
 # a la que no se le puede pedir que depure un fallo de una version que salio
@@ -11,6 +11,9 @@ fastapi==0.141.1
 starlette==1.6.0
 uvicorn==0.52.1
 python-multipart==0.0.32
+nicegui==3.17.1
+python-dotenv==1.2.4
+boto3==1.43.117
 
 pillow==12.3.0
 numpy==2.5.2

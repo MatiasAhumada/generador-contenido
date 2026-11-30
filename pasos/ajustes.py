@@ -116,6 +116,15 @@ def coste_por_imagen(calidad, tamano=TAMANO):
     Devuelve las dos mitades por separado porque el reparto es justo lo que hay
     que ensenar: sin el, la comparacion entre calidades es de la parte pequena.
     """
+    import claves
+    from nucleo.modelos_imagen import MODELOS_OPENROUTER, precio_openrouter
+
+    imagen = claves.leer()["imagen"]
+    if imagen["proveedor"] == "openrouter" and imagen["modelo"] in MODELOS_OPENROUTER:
+        precio = precio_openrouter(imagen["modelo"], calidad)
+        return {"calidad": calidad, "usd_imagen": precio, "usd_referencias": 0.0,
+                "usd_total": precio, "tokens_entrada": 0}
+
     tokens = COSTE.tarifa_tokens() or {}
     por_token_entrada = float(tokens.get("entrada_imagen") or 0.0)
     entrada = TOKENS_ENTRADA_POR_IMAGEN * por_token_entrada

@@ -1,5 +1,5 @@
 [Unit]
-Description=AS Video Studio — el estudio
+Description=Delta Labs Video Studio
 After=network.target
 
 [Service]

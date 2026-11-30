@@ -19,15 +19,17 @@ import os
 import re
 import sys
 import time
+from io import BytesIO
 from datetime import datetime
 from pathlib import Path
 
 import requests
+from PIL import Image
 
 API = "https://openrouter.ai/api/v1/images"
 MODELOS = (
     "bytedance-seed/seedream-5-0-flash",
-    "bytedance-seed/seedream-4.5",
+    "black-forest-labs/flux-3-image-klein",
 )
 
 
@@ -47,7 +49,7 @@ def main() -> int:
     origen.add_argument("--prompt", help="texto de la escena")
     origen.add_argument("--prompt-file", type=Path, help="archivo UTF-8 con el prompt")
     parser.add_argument("--referencia", action="append", type=Path, default=[],
-                        help="imagen de referencia; repetir para varias (máx. 14)")
+                        help="imagen de referencia; repetir para varias")
     parser.add_argument("--salida", type=Path, default=Path("comparacion-imagenes"),
                         help="carpeta de salida (por defecto: ./comparacion-imagenes)")
     parser.add_argument("--modelo", action="append", dest="modelos",
@@ -63,6 +65,9 @@ def main() -> int:
         parser.error("el prompt no puede estar vacio")
     if len(args.referencia) > 14:
         parser.error("OpenRouter permite como maximo 14 referencias en este benchmark")
+    modelos = args.modelos or list(MODELOS)
+    if "black-forest-labs/flux-3-image-klein" in modelos and len(args.referencia) > 10:
+        parser.error("FLUX 3 Image Klein acepta hasta 10 referencias")
     for ruta in args.referencia:
         if not ruta.is_file():
             parser.error(f"no existe la referencia: {ruta}")
@@ -73,7 +78,6 @@ def main() -> int:
     if not clave:
         parser.error("falta la clave de OpenRouter")
 
-    modelos = args.modelos or list(MODELOS)
     args.salida.mkdir(parents=True, exist_ok=True)
     refs = [{"type": "image_url", "image_url": {"url": data_url(ruta)}}
             for ruta in args.referencia]
@@ -87,8 +91,7 @@ def main() -> int:
 
     for modelo in modelos:
         payload = {"model": modelo, "prompt": prompt, "n": 1,
-                   "resolution": args.resolucion, "aspect_ratio": args.aspecto,
-                   "output_format": "png"}
+                   "resolution": args.resolucion, "aspect_ratio": args.aspecto}
         if refs:
             payload["input_references"] = refs
         inicio = time.monotonic()
@@ -98,7 +101,7 @@ def main() -> int:
                 API,
                 headers={"Authorization": f"Bearer {clave}",
                          "Content-Type": "application/json",
-                         "X-Title": "AS Video Studio image benchmark"},
+                         "X-Title": "Delta Labs Video Studio image benchmark"},
                 json=payload, timeout=600)
             if not respuesta.ok:
                 raise RuntimeError(f"HTTP {respuesta.status_code}: {respuesta.text[:1000]}")
@@ -106,9 +109,10 @@ def main() -> int:
             if not datos.get("data"):
                 raise RuntimeError("la API respondio sin imagenes")
             imagen = datos["data"][0]
-            ext = "png"
-            archivo = args.salida / f"{nombre_seguro(modelo)}.{ext}"
-            archivo.write_bytes(base64.b64decode(imagen["b64_json"], validate=True))
+            archivo = args.salida / f"{nombre_seguro(modelo)}.png"
+            contenido = base64.b64decode(imagen["b64_json"], validate=True)
+            with Image.open(BytesIO(contenido)) as original:
+                original.save(archivo, format="PNG")
             usage = datos.get("usage") or {}
             fila.update({"estado": "ok", "archivo": str(archivo.resolve()),
                          "segundos": round(time.monotonic() - inicio, 1),

@@ -65,6 +65,8 @@ import re
 import tempfile
 import threading
 
+from nucleo.modelos_imagen import MODELO_POR_DEFECTO, MODELOS_OPENROUTER
+
 #: Donde vive el almacen. FUERA del repo, a proposito (ver la cabecera).
 CARPETA_SECRETOS = os.environ.get("ESTUDIO_SECRETOS") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "secretos")
@@ -104,7 +106,7 @@ def _vacio():
         "openai": [],
         "openrouter": {"clave": ""},
         "imagen": {"proveedor": "openai",
-                   "modelo": "bytedance-seed/seedream-5-0-flash"},
+                   "modelo": MODELO_POR_DEFECTO},
         "cartesia": {"clave": ""},
         # La musica y los efectos: se buscan en catalogos con licencia libre y
         # cada uno pide su clave. Sin ellas el paso de sonido no busca nada y lo
@@ -162,7 +164,7 @@ def _normalizar(datos):
     imagen = datos.get("imagen")
     if isinstance(imagen, dict):
         proveedor = str(imagen.get("proveedor") or "openai").strip().lower()
-        modelo = str(imagen.get("modelo") or "bytedance-seed/seedream-5-0-flash").strip()
+        modelo = str(imagen.get("modelo") or MODELO_POR_DEFECTO).strip()
         if proveedor in ("openai", "openrouter"):
             base["imagen"] = {"proveedor": proveedor, "modelo": modelo}
 
@@ -361,9 +363,7 @@ def _fusionar(actual, peticion):
         modelo = str(ficha.get("modelo") or "").strip()
         if proveedor not in ("openai", "openrouter"):
             raise ErrorClaves("el proveedor de imagen debe ser openai u openrouter")
-        if proveedor == "openrouter" and modelo not in (
-                "bytedance-seed/seedream-5-0-flash",
-                "bytedance-seed/seedream-4.5"):
+        if proveedor == "openrouter" and modelo not in MODELOS_OPENROUTER:
             raise ErrorClaves("modelo de OpenRouter no admitido para imágenes")
         salida["imagen"] = {"proveedor": proveedor, "modelo": modelo}
     else:
@@ -585,6 +585,8 @@ def resumen(datos=None):
                 if datos["imagen"]["proveedor"] == "openrouter"
                 else bool(datos["openai"]),
         },
+        "modelos_openrouter": {id_modelo: ficha["nombre"]
+                               for id_modelo, ficha in MODELOS_OPENROUTER.items()},
         "cartesia": {
             "puesta": bool(datos["cartesia"]["clave"]),
             "cola": tapar(datos["cartesia"]["clave"]),

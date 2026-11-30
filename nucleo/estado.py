@@ -1006,7 +1006,8 @@ class Estado:
             datos = self._doc["pasos"][paso_id]
             numero = max([v.get("n", 0) for v in datos.get("versiones", [])] or [0]) + 1
             destino = self.proyecto.ruta_paso(paso_id, numero, crear=True)
-            self._recoger_trabajo(paso_id, destino)
+            if paso_id != "render" or not salidas.get("exportacion"):
+                self._recoger_trabajo(paso_id, destino)
 
             # si el trabajo arranco con marcar_ejecutando, lo que se guarda son
             # LAS ENTRADAS CON LAS QUE CORRIO, no las de ahora: asi un trabajo

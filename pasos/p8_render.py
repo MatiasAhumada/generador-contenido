@@ -56,6 +56,7 @@ import transiciones  # noqa: E402
 PARAMS_POR_DEFECTO = {
     "fps": 30,
     "resolucion": [1920, 1080],
+    "cierre_delta": False,
     "calidad_video": "alta",       # alta | media | baja
     # Duracion BASE de una transicion. Cada una la multiplica por su factor (un
     # latigazo es corto por definicion, una fuga de luz necesita respirar) y
@@ -494,6 +495,7 @@ def _medir_mezcla(orden):
 #: fundido sobre los ultimos segundos --eso se comeria contenido--, es cola: el
 #: video termina tres segundos despues de la ultima silaba en vez de en ella.
 COLA_NEGRO_S = 3.0
+COLA_DELTA_S = 1.5
 
 #: Y el negro ENTRA desde el ultimo fotograma en vez de aparecer de golpe. Es
 #: el mismo motivo por el que existe la cola: cortar en seco de un dibujo a
@@ -501,7 +503,30 @@ COLA_NEGRO_S = 3.0
 ENTRADA_NEGRO_S = 0.8
 
 
-def _cola_negra(clips, trabajo, fps, calidad, segundos=COLA_NEGRO_S):
+def _placa_delta(destino, resolucion):
+    from PIL import Image, ImageDraw, ImageFont
+    import tipografia
+
+    ancho, alto = resolucion
+    unidad = min(ancho, alto)
+    placa = Image.new("RGBA", (ancho, alto), "#19132a")
+    ruta_logo = os.path.join(medios.RAIZ_ESTUDIO, "interfaz", "recursos", "logo-delta.png")
+    with Image.open(ruta_logo) as imagen:
+        logo = imagen.convert("RGBA")
+    logo = logo.crop(logo.getbbox())
+    logo.thumbnail((round(unidad * 0.25), round(unidad * 0.25)), Image.Resampling.LANCZOS)
+    placa.alpha_composite(logo, ((ancho - logo.width) // 2, round(alto * 0.44) - logo.height // 2))
+    tamano = max(12, round(unidad * 0.07))
+    try:
+        fuente = tipografia.fuente("Verdana", tamano, negrita=True)
+    except OSError:
+        fuente = ImageFont.load_default(size=tamano)
+    ImageDraw.Draw(placa).text((ancho // 2, round(alto * 0.62)), "Delta Labs",
+                               fill="#f9f9ff", font=fuente, anchor="mm")
+    placa.save(destino)
+
+
+def _cola_negra(clips, trabajo, fps, calidad, segundos=COLA_NEGRO_S, cierre=None):
     """Anade al final un clip de negro. -> [rutas]
 
     SE ANADE, NO SE FUNDE. La primera version fundia a negro los ultimos tres
@@ -534,11 +559,17 @@ def _cola_negra(clips, trabajo, fps, calidad, segundos=COLA_NEGRO_S):
             capture_output=True, text=True, timeout=120, **medios.SIN_VENTANA)
         if sacar.returncode != 0 or not os.path.exists(fotograma):
             return clips
+        orden = [medios.ffmpeg(), "-y", "-loglevel", "error", "-loop", "1",
+                 "-framerate", str(fps), "-i", fotograma]
+        if cierre:
+            orden += ["-loop", "1", "-framerate", str(fps), "-i", cierre,
+                      "-filter_complex",
+                      "[1:v]format=rgba,fade=t=in:st=0:d=0.4:alpha=1[marca];"
+                      "[0:v][marca]overlay=format=auto,format=yuv420p"]
+        else:
+            orden += ["-vf", f"fade=t=out:st=0:d={entrada:g}:color=black"]
         hacer = subprocess.run(
-            [medios.ffmpeg(), "-y", "-loglevel", "error", "-loop", "1",
-             "-framerate", str(fps), "-t", f"{segundos:g}", "-i", fotograma,
-             "-vf", f"fade=t=out:st=0:d={entrada:g}:color=black",
-             "-c:v", "libx264", "-preset", ajustes["preset"],
+            orden + ["-t", f"{segundos:g}", "-c:v", "libx264", "-preset", ajustes["preset"],
              "-crf", ajustes["crf"], "-pix_fmt", "yuv420p", "-r", str(fps),
              "-an", negro],
             capture_output=True, text=True, timeout=300, **medios.SIN_VENTANA)
@@ -550,7 +581,7 @@ def _cola_negra(clips, trabajo, fps, calidad, segundos=COLA_NEGRO_S):
 
 def _concatenar(clips, destino, audio, desfase, trabajo, musica=None,
                 efectos=None, duracion=0.0, lufs=None, cama=False,
-                ajuste_db=0.0, fps=12, calidad="media", efectos_db=0.0):
+                ajuste_db=0.0, fps=12, calidad="media", efectos_db=0.0, cierre=None):
     """Une los clips sin recodificar y mezcla la banda sonora.
 
     La banda son tres pistas: la locucion, el tema de fondo agachado bajo ella
@@ -565,7 +596,8 @@ def _concatenar(clips, destino, audio, desfase, trabajo, musica=None,
     # LA COLA DE NEGRO. Se hace aqui y no en el clip de cada plano porque
     # depende del ORDEN: es el final del VIDEO, no el de una escena, y hasta
     # que no estan todos no se sabe cual es el ultimo.
-    clips = _cola_negra(clips, trabajo, fps, calidad)
+    clips = _cola_negra(clips, trabajo, fps, calidad,
+                        segundos=COLA_DELTA_S if cierre else COLA_NEGRO_S, cierre=cierre)
     lista = os.path.join(trabajo, "clips.txt")
     with open(lista, "w", encoding="utf-8") as fh:
         for clip in clips:
@@ -1206,17 +1238,25 @@ def _correr_lotes_en_procesos(lotes, trabajo, avisar, total_planos,
 OPCIONES_EJECUCION = ("solo_montar",)
 
 
-def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
-    """Renderiza los clips que toquen y rehace el MP4 final.
+def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False,
+             temporal=False):
+    """Compone el MP4. El servicio usa la entrega temporal para los renders."""
+    if not temporal:
+        trabajo = medios.sembrar_trabajo(proyecto, "render")
+        return _ejecutar(proyecto, params, trabajo, avisar, unidades, solo_montar,
+                         temporal=False)
+    with tempfile.TemporaryDirectory(prefix="delta-labs-render-") as trabajo:
+        # Los clips de proyectos anteriores todavía sirven para remontar.
+        anterior = proyecto.ruta_paso("render")
+        for nombre in ("clips", "ultimo"):
+            origen = os.path.join(anterior, nombre)
+            if os.path.isdir(origen):
+                shutil.copytree(origen, os.path.join(trabajo, nombre))
+        return _ejecutar(proyecto, params, trabajo, avisar, unidades, solo_montar,
+                         temporal=True)
 
-    Con `solo_montar` NO se toca un solo clip: se vuelven a mezclar la banda
-    sonora y la voz sobre los clips que ya hay y se muxea otra vez. Existe
-    porque hay cosas que cambian el VIDEO sin cambiar ningun fotograma -- vetar
-    un efecto de sonido, montar otra banda, mover el nivel de la musica -- y
-    hasta ahora la unica forma de aplicarlas era volver a renderizar los
-    cuarenta y nueve planos para cambiar la mezcla, que se hace al muxear.
-    En un video de veinte minutos eso son 36 minutos de render para nada.
-    """
+
+def _ejecutar(proyecto, params, trabajo, avisar, unidades, solo_montar, temporal):
     arranque_paso = time.time()
     p = _con_defectos(params)
     avisar = estadisticas.avisador(avisar)
@@ -1237,7 +1277,16 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
         proyecto, "voz", claves=("wav", "audio", "narracion"),
         patrones=(r"narracion\.wav", r".*\.wav"))
 
-    trabajo = medios.sembrar_trabajo(proyecto, "render")
+    carpeta_clips_existentes = os.path.join(trabajo, "clips")
+    clips_necesarios = [os.path.join(carpeta_clips_existentes,
+                                     f"{escena.get('id')}.mp4")
+                        for escena in (plan.get("escenas") or [])]
+    hay_clips = bool(clips_necesarios) and all(os.path.isfile(ruta)
+                                                for ruta in clips_necesarios)
+    if solo_montar and not hay_clips:
+        # Sin clips reutilizables se reconstruye el montaje desde los planos.
+        solo_montar = False
+        unidades = None
     # DESPUES de sembrar, y eso es lo que lo hace robusto: todo lo que aparezca
     # en trabajo/ a partir de aqui lo ha escrito ESTE render. `sembrar_trabajo`
     # copia con copy2 y conserva la fecha original, asi que tomandolo antes
@@ -1416,7 +1465,11 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
     # LA BANDA CUBRE TAMBIEN LA COLA. La musica cierra con su propio fundido
     # (`sonido.construir_cama`), y si se construye solo para lo que dura el
     # habla, ese fundido cae ANTES del negro y la cola se queda muda de golpe.
-    largo_con_cola = largo + (COLA_NEGRO_S if escenas else 0.0)
+    cierre = None
+    if escenas and p["cierre_delta"]:
+        cierre = os.path.join(trabajo, "delta-labs.png")
+        _placa_delta(cierre, (ancho, alto))
+    largo_con_cola = largo + ((COLA_DELTA_S if cierre else COLA_NEGRO_S) if escenas else 0.0)
     pista_efectos, sonidos = None, 0
     if p.get("sonido", True):
         avisar(0.93, "montando la banda de efectos")
@@ -1456,8 +1509,16 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
                 efectos=pista_efectos, duracion=largo_con_cola,
                 lufs=p.get("musica_lufs"), cama=cama, ajuste_db=ajuste_musica,
                 fps=fps, calidad=p.get("calidad") or "media",
-                efectos_db=ajuste_efectos)
+                efectos_db=ajuste_efectos, cierre=cierre)
     duracion = medios.duracion_media(destino)
+    salidas_video = {"mp4": "video.mp4",
+                     "clips": {e["id"]: f"clips/{e['id']}.mp4" for e in escenas}}
+    if temporal:
+        from nucleo import exportaciones
+        avisar(0.97, "preparando la descarga")
+        salidas_video = {"exportacion": exportaciones.publicar(proyecto, destino)}
+        for ficha in resultados.values():
+            ficha.pop("clip", None)
 
     # los assets son unidades heredadas: no se renderizan, pero se sellan igual
     # o el paso nunca daria 'listo' aunque el video este hecho
@@ -1488,9 +1549,8 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_montar=False):
         avisos.append(f"el tema «{ficha_musica.get('titulo') or ficha_musica['id']}» "
                       f"no está en el banco: el vídeo va sin música. Vuelve a "
                       f"elegirlo en «Música y efectos».")
-    salidas = {"mp4": "video.mp4",
+    salidas = {**salidas_video,
                "duracion": round(duracion, 3),
-               "clips": {e["id"]: f"clips/{e['id']}.mp4" for e in escenas},
                "fps": fps, "resolucion": [ancho, alto],
                "audio": os.path.basename(audio) if audio else None,
                "musica": (sonido.describir(p) if cama else

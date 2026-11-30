@@ -1,4 +1,4 @@
-# AS Video Studio
+# Delta Labs Video Studio
 
 Convierte **lo que escribas** —unas notas, un artículo pegado, una cronología, o
 tu propio guion— en un vídeo de animación narrada, pasando por ocho fases con
@@ -8,11 +8,9 @@ revisión humana entre ellas.
 ingesta → brief → guion → voz → revision_audio → assets → callouts → render
 ```
 
-Esos son los ids del grafo y **no cambian**: renombrarlos invalidaría los
-proyectos guardados. En pantalla son **cinco paradas**, en la barra de abajo:
-los estilos, el encargo (con el material y las llamadas a la acción; se vuelve a
-él y se corrige también después de generar el guion), el guion, las imágenes y
-el vídeo, con el coste delante en todas.
+El grafo usa estos identificadores para conservar los proyectos guardados.
+El editor de Next.js agrupa el flujo en **Material**, **Guion**, **Voz**,
+**Imágenes** y **Montaje**, con el estado y el consumo del proyecto a mano.
 
 **No es un asistente: es un sistema de build.** Cada paso es una función de sus
 entradas, con hash de contenido. Cambiar algo no regenera todo — deja obsoleto
@@ -20,9 +18,8 @@ solo lo que dependía de lo que cambió, con granularidad por unidad (una escena
 un asset). Sin eso, cada retoque obligaría a rehacer el vídeo entero y esto no
 serviría para nada: **una tanda de imágenes cuesta dinero de verdad**.
 
-**Nada se confirma a mano.** Editar es decidir: lo que se toca se guarda solo al
-dejar de teclear, y el paso siguiente usa la última versión. No hay botones de
-«guardar cambios» ni de «aprobar»; pasar al paso siguiente ES la aprobación.
+En el editor de Next.js, guardá los cambios de cada etapa antes de generar.
+La interfaz anterior de NiceGUI guarda los cambios al dejar de escribir.
 
 ---
 
@@ -56,6 +53,13 @@ Los tres pasos, con qué pulsar y qué hacer si algo falla, están en
 en **[despliegue/LEEME.md](despliegue/LEEME.md)**.
 
 ## Arrancar en tu propia máquina
+
+El estudio Next.js se instala desde la raíz como `delta-ai-studio`. Después de
+preparar PostgreSQL y una cuenta de desarrollo, iniciá ambos procesos con
+`pnpm dev` y abrí `http://127.0.0.1:3000`. Los comandos de instalación y el
+recorrido de edición figuran en la [guía del estudio Next.js](docs/ESTUDIO-NEXT.md).
+
+### Arranque de la interfaz anterior con NiceGUI
 
 ```powershell
 python -m venv .venv
@@ -105,6 +109,26 @@ Flash o Seedream 4.5. La clave de Cartesia se configura en esa misma pantalla,
 en **Cartesia — voz**. La selección de OpenRouter solo cambia la generación de
 imágenes; Codex y Cartesia conservan sus funciones.
 
+### De una idea al MP4
+
+En **Nuevo video**, escribí la idea, elegí el modelo de Codex y seleccioná un
+estilo de canal que tenga tu voz de Cartesia. También podés asignar el estilo
+después de revisar el guion. El formato inicial es vertical de 30 segundos.
+Las piezas de hasta 90 segundos tienen dirección de planos para redes y un
+cierre con el logo de Delta Labs.
+
+**Escribir guion** arranca el trabajo con tu sesión de Codex. Desde el proyecto
+podés leer el resultado y revisar el costo estimado antes de **Generar video
+completo**. En **Configuración → OpenRouter** se puede elegir entre Seedream
+y FLUX 3 Image Klein. La estimación usa el modelo y la resolución configurados.
+
+Después del montaje, el MP4 se puede reproducir y descargar durante una hora.
+El servidor usa espacio temporal mientras renderiza y elimina los clips
+intermedios al terminar el trabajo. El proyecto conserva guion, ajustes y
+recursos para volver a exportar. Si usás R2 para imágenes, copiá las variables
+de [`.env.example`](.env.example) a `.env`. En el VPS instalado corresponden a
+`/opt/as-video-studio/datos/entorno`.
+
 **La primera vez, una guía de inicio** explica cómo conectar Codex y pide las
 claves de imagen y voz con los pasos y el enlace de donde se consiguen. Se ve
 una vez por instalación (la marca vive en los
@@ -133,14 +157,20 @@ caducada. Lo apunta cada llamada al CLI (`pasos/salud_cli.py`).
 ## Cómo está montado
 
 ```
-app.py            el servicio HTTP. Una ruta por cosa que sabe hacer el núcleo.
-nucleo/           el grafo de estado: versiones, firmas, obsolescencia, trabajos
-pasos/            los ocho pasos y lo que deciden (prompts, params, presets)
-motores/          el trabajo pesado: voz, imagen, mapas, movimiento, montaje
-web/              la interfaz: index.html + app.js + estilo.css, sin dependencias
-herramientas/     análisis estático propio (ver más abajo)
-docs/API.md       los 147 endpoints, generados del código
+app.py               FastAPI y los endpoints del motor de producción
+interfaz/            interfaz Delta Labs, definida con componentes Python y NiceGUI
+despliegue/login/    acceso privado en FastAPI, con SQLite separado
+nucleo/              grafo de estado: versiones, firmas, obsolescencia, trabajos
+pasos/               los ocho pasos y sus decisiones (prompts, params, presets)
+motores/             voz, imagen, mapas, movimiento y montaje
+herramientas/        análisis estático propio (ver más abajo)
+docs/API.md          los 147 endpoints, generados del código
 ```
+
+La interfaz y el portal de acceso se mantienen en Python. NiceGUI genera la
+vista que necesita el navegador al ejecutar la aplicación; el repositorio no
+incluye archivos de interfaz HTML, CSS o JavaScript. El servicio de acceso
+conserva su base SQLite independiente del motor de video.
 
 **`nucleo/` no sabe de vídeo.** Es un grafo de pasos con versiones y firmas: se
 le podría poner otra cosa encima. **`pasos/` no sabe de HTTP** y **`motores/` no

@@ -1,0 +1,14 @@
+import { StudioSettings } from "@/components/studio/settings";
+import { effectiveSettings } from "@/server/domain/settings";
+import { loadSettings } from "@/server/repository/settings.repository";
+import { requirePageSession } from "@/server/services/page-session";
+import { providerStatus } from "@/server/services/provider.service";
+
+export const metadata = { title: "Ajustes" };
+
+export default async function SettingsPage() {
+  const { studioId } = await requirePageSession("/configuracion");
+  const [settings, providers] = await Promise.all([loadSettings(studioId), providerStatus(studioId)]);
+  const initialProviders = { cartesia: { puesta: Boolean(providers.cartesia?.puesta) }, openrouter: { puesta: Boolean(providers.openrouter?.puesta) } };
+  return <StudioSettings quality={effectiveSettings(settings).calidad_imagen} initialProviders={initialProviders} />;
+}

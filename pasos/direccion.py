@@ -923,7 +923,7 @@ def _llamar_codex(instruccion, modelo, esfuerzo, avance=None):
 
 
 def proponer(escenas, ajuste=None, avisar=None, proyecto_id=None, cwd=None,
-             titulo="", estilo=None, catalogo=None, beats=None, idioma=""):
+             titulo="", estilo=None, catalogo=None, beats=None, idioma="", corto=False):
     """Escribe que se ve en cada plano. NO escribe en params: propone.
 
     Devuelve {plan, avisos, ...}. Igual que el plan de cartelas y el de rotulos:
@@ -978,6 +978,16 @@ def proponer(escenas, ajuste=None, avisar=None, proyecto_id=None, cwd=None,
         sencillez=(SENCILLEZ.replace("<HOY>", time.strftime("%d/%m/%Y"))
                    if sencillo else ""),
         planos=_planos_legibles(dirigibles, [b for _, b in pares]))
+    if corto:
+        instruccion += (
+            "\nDIRECCIÓN PARA UNA PIEZA CORTA: cada plano muestra una acción o reacción "
+            "diferente. Alterna un plano que sitúe la escena, un detalle que permita "
+            "entender qué cambia y una reacción. Conserva el vestuario, la cara y "
+            "los objetos reconocibles del reparto. Usa poses con siluetas claras, "
+            "profundidad entre personaje y fondo y espacio para subtítulos. "
+            "Si el cuadro es vertical, mantén la acción lejos de los bordes. "
+            "El montaje añade los subtítulos y el logotipo al final."
+        )
 
     arranque = time.time()
     try:

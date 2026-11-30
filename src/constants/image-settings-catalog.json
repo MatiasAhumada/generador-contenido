@@ -1,0 +1,37 @@
+{
+  "calidades": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "costes": [
+    {
+      "calidad": "low",
+      "usd_imagen": 0.018,
+      "usd_referencias": 0.0,
+      "usd_total": 0.018,
+      "tokens_entrada": 0,
+      "veces_total": 1.0,
+      "veces_imagen": 1.0
+    },
+    {
+      "calidad": "medium",
+      "usd_imagen": 0.018,
+      "usd_referencias": 0.0,
+      "usd_total": 0.018,
+      "tokens_entrada": 0,
+      "veces_total": 1.0,
+      "veces_imagen": 1.0
+    },
+    {
+      "calidad": "high",
+      "usd_imagen": 0.018,
+      "usd_referencias": 0.0,
+      "usd_total": 0.018,
+      "tokens_entrada": 0,
+      "veces_total": 1.0,
+      "veces_imagen": 1.0
+    }
+  ],
+  "tamano": "1536x1024"
+}
