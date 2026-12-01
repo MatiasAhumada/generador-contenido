@@ -110,7 +110,7 @@ async function rewrite(context: Context, blocks: ScriptBlock[], selected: string
 
 function speechContext(context: Context): SpeechContext {
   return {
-    claim: context.claim, signal: context.signal, rate: context.payload.rateUsd,
+    claim: context.claim, projectId: context.project.id, signal: context.signal, rate: context.payload.rateUsd,
     fixture: context.payload.providerMode === "fixture", voice: voiceOptions.parse(context.payload.effectiveVoice),
     update: context.update,
   };

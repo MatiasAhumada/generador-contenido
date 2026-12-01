@@ -23,14 +23,22 @@ la clave `modelo:resolucion`. Se reserva el importe previsto y se guarda el cost
 que informa el proveedor cuando está disponible. Una llamada de resultado
 incierto queda en revisión. [API de imágenes de OpenRouter](https://openrouter.ai/blog/tutorials/image-generation/).
 
-Con `R2_ENDPOINT` o `R2_ACCOUNT_ID`, `R2_BUCKET_NAME` y sus dos credenciales,
-se escriben imágenes WebP en R2. La API lee los objetos a través de sus claves
-privadas una vez verificado el estudio. `R2_PUBLIC_URL` se admite en la
-configuración. Para imágenes privadas usá un bucket sin acceso público. Con las
-variables R2 vacías se usa `STUDIO_MEDIA_ROOT`; una configuración parcial se
-informa como error. Si falla una subida después de generar, repetir la operación
-puede recuperar la imagen del comprobante local y volver a subirla sin generar
-otra vez. [SDK de JavaScript para R2](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-js-v3/).
+Con `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+`R2_BUCKET_NAME` y `R2_PUBLIC_URL` se configura el almacenamiento de imágenes
+WebP nuevas. `R2_PUBLIC_URL` es opcional; dejala vacía para el bucket privado
+recomendado. La configuración usa exactamente esos cinco nombres y sus valores
+se guardan fuera de Git. La app obtiene cada imagen mediante su clave privada
+después de verificar el estudio. No se importan las imágenes ni los mapas R2
+del legado.
+
+Durante una subida fallida, el resultado pagado se conserva en
+`STUDIO_MEDIA_ROOT/image-recovery`, hasta 512 MiB y 24 horas. Reintentar el
+trabajo recupera el mismo resultado y no repite el cargo. Después de confirmar
+la subida, las imágenes se leen de R2 y se elimina su copia local si ninguna
+referencia local todavía la necesita. Si no queda ni el archivo de recuperación
+ni el objeto remoto, la operación pasa a revisión. Con R2 vacío se usa el modo
+local de desarrollo; una configuración parcial se informa como error.
+[SDK de JavaScript para R2](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-js-v3/).
 
 ## Flujo por API
 
@@ -53,7 +61,8 @@ servidor S3 simulado en loopback. Comprueba fallos parciales de R2, reproducció
 acceso entre estudios, rangos, fecha de vencimiento y borrado. FFprobe verifica
 dimensiones, duración y pistas, y FFmpeg comprueba un fotograma del cierre.
 
-En el ensayo con un proyecto sintético de `pasos/prueba_pasos_visuales.py`,
-Next leyó el plan versionado, los 11 planos y el WAV generado por Python. La
-exportación de Next a 640×360 conservó la duración de 56,33 segundos, la
-frecuencia de 12 fps y las pistas H.264 y AAC del MP4 de referencia.
+En el ensayo con un proyecto sintético preparado desde el fixture histórico
+`git show 1c6af30^:pasos/prueba_pasos_visuales.py`, Next leyó el plan
+versionado, los 11 planos y el WAV generado por Python. La exportación de Next
+a 640×360 conservó la duración de 56,33 segundos, la frecuencia de 12 fps y
+las pistas H.264 y AAC del MP4 de referencia.

@@ -36,6 +36,7 @@ export function visualFeedback(value: unknown): string[] {
 export const imageSettings = z.object({
   modelo_openrouter: imageModel.default(DEFAULT_IMAGE_MODEL), calidad: z.enum(["low", "medium", "high", "auto"]).default("low"),
   instrucciones: styleText.default(""), guia: styleText.default(""), referencias: referenceIds.default([]),
+  moodboardRevision: z.string().regex(/^(?:[a-f0-9]{64})?$/).default(""),
   direccion: directions.default({}), redactor: directions.default({}), cartelas: cards.default({}),
   catalogo: z.record(z.string(), z.json()).default({}),
 });
@@ -52,7 +53,12 @@ export function imageOptions(input: Record<string, unknown>) {
 }
 
 const seconds = z.number().finite().min(0).max(7205);
-export const transition = z.enum(["corte", "fundido", "negro"]);
+export const transition = z.enum(["corte", "fundido", "negro", "flash-through-white", "wipe-left", "circle-open", "zoom-in"]);
+export const cameraWindow = z.tuple([z.number().min(0).max(1), z.number().min(0).max(1),
+  z.number().positive().max(1), z.number().positive().max(1)])
+  .refine(([x, y, width, height]) => x + width <= 1 && y + height <= 1);
+export const cameraMovement = z.object({ ventana_ini: cameraWindow, ventana_fin: cameraWindow });
+export type CameraMovement = { ventana_ini: [number, number, number, number]; ventana_fin: [number, number, number, number] };
 export const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const graphicPalette = z.object({ texto: color.default("#ffffff"), acento: color.default("#7de3e0"), fondo: color.default("#14253d") });
 export const graphicsOptions = z.object({
@@ -62,12 +68,16 @@ export const graphicsOptions = z.object({
   rotulos: z.record(presetIdSchema, z.string().trim().max(100)).default({}),
 });
 const volume = z.number().min(0).max(1);
+export const soundSource = z.object({ proveedor: z.enum(["jamendo", "freesound"]), id: z.string().min(1).max(100),
+  titulo: z.string().max(200), artista: z.string().max(200), licencia: z.string().max(500),
+  atribucion: z.string().max(500), origen: z.url(), archivo: relative });
 export const soundtrack = z.object({ activo: z.boolean().default(true), musica: relative.nullish(), volumen: volume.default(0.15),
-  efectos: z.array(z.object({ archivo: relative, t: seconds, volumen: volume.default(0.25) })).max(32).default([]) });
+  efectos: z.array(z.object({ archivo: relative, t: seconds, volumen: volume.default(0.25) })).max(32).default([]),
+  fuentes: z.array(soundSource).max(32).default([]) });
 export const renderSettings = z.object({
   ancho: z.number().int().min(240).max(1920).multipleOf(2).optional(), alto: z.number().int().min(240).max(1920).multipleOf(2).optional(),
   fps: z.number().int().min(6).max(60).default(30),
-  cierre: z.boolean().optional(), sonido: soundtrack.default({ activo: true, volumen: 0.15, efectos: [] }),
+  cierre: z.boolean().optional(), sonido: soundtrack.default({ activo: true, volumen: 0.15, efectos: [], fuentes: [] }),
 });
 
 export function renderOptions(input: Record<string, unknown>) {
@@ -79,6 +89,7 @@ export function renderOptions(input: Record<string, unknown>) {
 }
 export const sceneSchema = z.object({ id: presetIdSchema, bloque: presetIdSchema, t_in: seconds, t_out: seconds,
   texto: z.string().max(80_000), direccion: instruction, imagen: relative.optional(), cartela: cardSchema.optional(),
+  movimiento: cameraMovement.optional(),
   huella: z.string().regex(/^[a-f0-9]{64}$/), checksum: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 export const timedCaption = z.object({ t_in: seconds, t_out: seconds, texto: z.string().min(1).max(200) });

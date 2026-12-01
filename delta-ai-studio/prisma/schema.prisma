@@ -31,6 +31,7 @@ model User {
   studio         Studio?
   sessions       Session[]
   loginEvents    LoginEvent[]
+  operationResolutions JobOperationResolution[]
 }
 
 model Studio {
@@ -49,6 +50,7 @@ model Studio {
   credentials ProviderSecret[]
   assistantChats AssistantChat[]
   ratings AdjustmentRating[]
+  moodboards Moodboard[]
 }
 
 model Session {
@@ -184,9 +186,11 @@ model MediaArtifact {
   checksum String
   bytes    BigInt
   remoteKey String?
+  remoteBucket String?
   projects ProjectArtifact[]
   versions VersionArtifact[]
   presets  PresetArtifact[]
+  moodboards MoodboardEntry[]
 
   @@unique([studioId, checksum])
 }
@@ -209,6 +213,34 @@ model VersionArtifact {
   path       String
 
   @@id([versionId, path])
+}
+
+model Moodboard {
+  id              String          @id @default(cuid())
+  studioId        String
+  studio          Studio          @relation(fields: [studioId], references: [id], onDelete: Cascade)
+  key             String
+  guide           String          @default("")
+  referenceCount  Int             @default(0)
+  revision        String          @default("")
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(3)
+  entries         MoodboardEntry[]
+
+  @@unique([studioId, key])
+}
+
+model MoodboardEntry {
+  boardId    String
+  board      Moodboard     @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  axis       String
+  origin     String
+  artifactId String
+  artifact   MediaArtifact @relation(fields: [artifactId], references: [id], onDelete: Restrict)
+  request    String?
+  createdAt  DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@id([boardId, axis, origin])
+  @@index([artifactId])
 }
 
 model PresetArtifact {
@@ -372,12 +404,39 @@ model JobOperation {
   state      OperationState
   attempt    Int
   amountUsd  Decimal @db.Decimal(18, 8)
+  provider   String?
+  model      String?
+  step       String?
+  unit       String?
+  characters Int @default(0)
+  simulated  Boolean @default(false)
   receipt    Json?
   createdAt  DateTime @default(now()) @db.Timestamptz(3)
   resolvedAt DateTime? @db.Timestamptz(3)
+  resolutions JobOperationResolution[]
 
   @@id([jobId, key])
   @@index([state])
+}
+
+model JobOperationResolution {
+  id               String @id @default(uuid())
+  jobId            String
+  operationKey     String
+  operation        JobOperation @relation(fields: [jobId, operationKey], references: [jobId, key], onDelete: Cascade)
+  actorUserId      Int?
+  actor            User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  outcome          String
+  evidence         String
+  providerReference String?
+  amountUsd        Decimal? @db.Decimal(18, 8)
+  reattempt        Boolean @default(false)
+  resultAvailable  Boolean @default(false)
+  requestHash      String
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([jobId, operationKey, requestHash])
+  @@index([actorUserId, createdAt])
 }
 
 model JobObservation {

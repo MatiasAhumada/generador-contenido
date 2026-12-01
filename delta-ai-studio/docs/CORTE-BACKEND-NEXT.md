@@ -110,9 +110,11 @@ VPS y la comprobación con credenciales reales quedan pendientes. Las plantillas
 de systemd se verificaron en WSL y el cambio de upstream se ensayó en Nginx local
 con un origen anterior de prueba.
 
-La paridad pendiente incluye la creación y regeneración de estilos light y su
-buzón de imágenes, la biblioteca de moodboards entre proyectos, los efectos
-visuales avanzados y la descarga desde los catálogos de Jamendo y Freesound.
-El historial de estadísticas usa las ejecuciones registradas en PostgreSQL por
-el worker Next. Las valoraciones y los datos históricos de duración de Python
-quedan fuera de ese historial.
+La paridad de producción de contenido ya incluye la creación y edición de
+referencias de estilo, regeneración parcial, la biblioteca de moodboards
+compartida, movimiento de cámara, transiciones avanzadas y los catálogos de
+Jamendo y Freesound. `estadisticas.json` se importa al diario del estudio y
+conserva los valores históricos de duración; los datos comparativos se calculan
+con el volumen actual. Las llamadas reales a proveedores y el corte del VPS
+siguen pendientes hasta que se confirmen las credenciales y la ventana de
+operación.

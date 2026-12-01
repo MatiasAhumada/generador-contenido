@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import Image from "next/image";
-import { Clapperboard, Download, ImagePlus, Images, RotateCcw } from "lucide-react";
+import { Check, Clapperboard, Download, ImagePlus, Images, RotateCcw, Search } from "lucide-react";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -12,6 +12,21 @@ import { apiMessage, displayDate, localMedia, mutateApi, readApi, shortTime, typ
 import { EditorPanel, SaveButton, formText, valueText, type EditorActions } from "./editor-fields";
 
 const styleSchema = z.object({ referencias: z.array(localMedia), disponibles: z.array(localMedia), guia: z.string() });
+const moodboardAxisSchema = z.enum(["cara", "cuerpos", "interior", "exterior", "objeto", "diagrama"]);
+type MoodboardAxisClient = "cara" | "cuerpos" | "interior" | "exterior" | "objeto" | "diagrama";
+type MoodboardEntryClient = { eje: MoodboardAxisClient; titulo: string; peticion: string | null; url: string };
+type MoodboardState = { clave: string; referencias: number; revision: string; guia: string; aprobado: MoodboardEntryClient[];
+  propuesto: MoodboardEntryClient[]; faltantes: MoodboardAxisClient[] };
+const moodboardSchema = z.object({ clave: z.string(), referencias: z.number(), revision: z.string(), guia: z.string(),
+  aprobado: z.array(z.object({ eje: moodboardAxisSchema, titulo: z.string(), peticion: z.string().nullable(), url: localMedia })),
+  propuesto: z.array(z.object({ eje: moodboardAxisSchema, titulo: z.string(), peticion: z.string().nullable(), url: localMedia })),
+  faltantes: z.array(moodboardAxisSchema) });
+const moodboardApprovalSchema = z.object({ clave: z.string(), revision: z.string(), aprobados: z.array(moodboardAxisSchema) });
+const moodboardAxes: { id: MoodboardAxisClient; title: string }[] = [
+  { id: "cara", title: "Una cara de cerca" }, { id: "cuerpos", title: "Varias personas de cuerpo entero" },
+  { id: "interior", title: "Un interior general" }, { id: "exterior", title: "Un exterior general" },
+  { id: "objeto", title: "Un objeto de cerca" }, { id: "diagrama", title: "Un diagrama sencillo" },
+];
 const scenesSchema = z.object({ escenas: z.array(z.object({ id: z.string(), t_in: z.number(), t_out: z.number(), texto: z.string(), direccion: z.string(),
   imagen: localMedia.optional(), cartela: z.object({ titulo: z.string() }).optional() })) });
 const uploadedSchema = z.object({ archivos: z.array(z.object({ url: localMedia, nombre: z.string() })) });
@@ -22,7 +37,7 @@ async function upload(endpoint: string, files: File[]) {
   return mutateApi("POST", endpoint, uploadedSchema, data);
 }
 
-export function ImagesEditor({ assets, actions }: { assets: StudioStep; actions: EditorActions }) {
+export function ImagesEditor({ assets, actions, refreshKey }: { assets: StudioStep; actions: EditorActions; refreshKey: number }) {
   const { endpoint, busy } = actions;
   const [style, setStyle] = useState<z.output<typeof styleSchema>>();
   const [scenes, setScenes] = useState<z.output<typeof scenesSchema>["escenas"]>([]);
@@ -32,6 +47,12 @@ export function ImagesEditor({ assets, actions }: { assets: StudioStep; actions:
   const [guide, setGuide] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [uploadResult, setUploadResult] = useState("");
+  const [moodboard, setMoodboard] = useState<MoodboardState>();
+  const [moodboardError, setMoodboardError] = useState("");
+  const [moodboardNotice, setMoodboardNotice] = useState("");
+  const [moodboardAxesSelected, setMoodboardAxesSelected] = useState<MoodboardAxisClient[]>([]);
+  const [moodboardRequests, setMoodboardRequests] = useState<Partial<Record<MoodboardAxisClient, string>>>({});
+  const [approvingAxis, setApprovingAxis] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -42,7 +63,32 @@ export function ImagesEditor({ assets, actions }: { assets: StudioStep; actions:
       setSelected(result.referencias);
     }).catch((failure) => { if (!controller.signal.aborted) setError(apiMessage(failure)); });
     return () => controller.abort();
-  }, [endpoint]);
+  }, [endpoint, refreshKey]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void readApi(`${endpoint}/moodboard`, moodboardSchema, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setMoodboard(result);
+      setMoodboardAxesSelected(result.faltantes);
+      setMoodboardRequests({});
+      setMoodboardError("");
+    }).catch((failure) => { if (!controller.signal.aborted) setMoodboardError(apiMessage(failure)); });
+    return () => controller.abort();
+  }, [endpoint, refreshKey]);
+
+  async function approveAxis(axis: MoodboardAxisClient) {
+    setApprovingAxis(axis);
+    setMoodboardError("");
+    setMoodboardNotice("");
+    try {
+      await mutateApi("POST", `${endpoint}/moodboard/aprobar`, moodboardApprovalSchema, { ejes: [axis] });
+      const result = await readApi(`${endpoint}/moodboard`, moodboardSchema);
+      setMoodboard(result);
+      setMoodboardNotice("Eje aprobado y disponible para proyectos con estas referencias.");
+    } catch (failure) { setMoodboardError(apiMessage(failure)); }
+    finally { setApprovingAxis(""); }
+  }
 
   useEffect(() => {
     if (assets.version == null) return;
@@ -96,6 +142,62 @@ export function ImagesEditor({ assets, actions }: { assets: StudioStep; actions:
         <div><SaveButton busy={busy || uploading || !style}>Guardar estilo</SaveButton></div>
       </form>
     </EditorPanel>
+    <EditorPanel title="Moodboard compartido" description="Generá ejes desde referencias reales. Cada propuesta queda separada hasta que la apruebes; los proyectos del estudio con las mismas referencias reutilizan el banco.">
+      {moodboardError && <Alert>{moodboardError}</Alert>}
+      {moodboardNotice && <Alert tone="success">{moodboardNotice}</Alert>}
+      {moodboard && <div className="grid gap-4">
+        <p className="text-sm text-muted-foreground">{moodboard.referencias} referencias seleccionadas. El moodboard requiere al menos tres y una guía escrita.</p>
+        {moodboard.referencias < 3 && <Alert>Elegí al menos tres referencias reales para crear el moodboard.</Alert>}
+        <fieldset className="grid gap-3 sm:grid-cols-2">
+          <legend className="mb-2 text-sm font-semibold">Ejes para generar o corregir</legend>
+          {moodboardAxes.map((axis) => <label className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm" key={axis.id}>
+            <input type="checkbox" className="size-4 accent-primary" checked={moodboardAxesSelected.includes(axis.id)}
+              onChange={(event) => {
+                if (event.target.checked) setMoodboardAxesSelected((current) => {
+                  if (current.includes(axis.id)) return current;
+                  return [...current, axis.id];
+                });
+                else setMoodboardAxesSelected((current) => current.filter((item) => item !== axis.id));
+              }} />{axis.title}
+          </label>)}
+        </fieldset>
+        {moodboardAxesSelected.map((axis) => <Field key={axis}>
+          <FieldLabel htmlFor={`moodboard-${axis}`}>Corrección para {moodboardAxes.find((item) => item.id === axis)?.title ?? axis}</FieldLabel>
+          <Textarea id={`moodboard-${axis}`} maxLength={3000} value={moodboardRequests[axis] ?? ""} placeholder="Opcional: describí qué debe cambiar en este eje."
+            onChange={(event) => setMoodboardRequests((current) => ({ ...current, [axis]: event.target.value }))} />
+        </Field>)}
+        <div><Button type="button" disabled={busy || !moodboardAxesSelected.length || moodboard.referencias < 3 || !guide.trim()} onClick={async () => {
+          setMoodboardError("");
+          setMoodboardNotice("");
+          const saved = await actions.save("estilo/seleccion", { guia: guide, referencias: selected }, "Estilo visual guardado.");
+          if (!saved) return;
+          await actions.run("moodboard", { guia: guide, referencias: selected, ejes: moodboardAxesSelected, peticiones: moodboardRequests });
+        }}><Images data-icon="inline-start" />Generar ejes seleccionados</Button></div>
+        {moodboard.aprobado.length > 0 && <div className="grid gap-3">
+          <h3 className="text-sm font-semibold">Banco aprobado · {moodboard.clave.slice(0, 12)}</h3>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {moodboard.aprobado.map((entry) => <article className="overflow-hidden rounded-lg border bg-background" key={entry.eje}>
+              <div className="relative aspect-4/3"><Image src={entry.url} alt={entry.titulo} fill unoptimized sizes="180px" className="object-cover" /></div>
+              <p className="p-2 text-xs font-semibold">{entry.titulo}</p>
+            </article>)}
+          </div>
+        </div>}
+        {moodboard.propuesto.length > 0 && <div className="grid gap-3">
+          <h3 className="text-sm font-semibold">Propuestas pendientes de revisión</h3>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {moodboard.propuesto.map((entry) => <article className="overflow-hidden rounded-lg border bg-background" key={entry.eje}>
+              <div className="relative aspect-4/3"><Image src={entry.url} alt={entry.titulo} fill unoptimized sizes="180px" className="object-cover" /></div>
+              <div className="grid gap-2 p-2"><p className="text-xs font-semibold">{entry.titulo}</p>
+                {entry.peticion && <p className="text-xs text-muted-foreground">Corrección: {entry.peticion}</p>}
+                <Button type="button" size="sm" variant="outline" disabled={busy || approvingAxis !== ""} onClick={() => void approveAxis(entry.eje)}>
+                  {approvingAxis === entry.eje ? <Spinner /> : <Check data-icon="inline-start" />}Aprobar eje
+                </Button>
+              </div>
+            </article>)}
+          </div>
+        </div>}
+      </div>}
+    </EditorPanel>
     <EditorPanel title="Escenas">
       {sceneError && <Alert>{sceneError}</Alert>}
       {scenes.length ? <div className="grid gap-4 sm:grid-cols-2">
@@ -125,7 +227,14 @@ export function ImagesEditor({ assets, actions }: { assets: StudioStep; actions:
   </>;
 }
 
-const soundSchema = z.object({ activo: z.boolean(), musica: localMedia.nullish(), volumen: z.number() });
+const soundSourceSchema = z.object({ proveedor: z.enum(["jamendo", "freesound"]), id: z.string(), titulo: z.string(), artista: z.string(),
+  licencia: z.string(), atribucion: z.string(), origen: z.url(), archivo: z.string() });
+const soundSchema = z.object({ activo: z.boolean(), musica: localMedia.nullish(), volumen: z.number(),
+  efectos: z.array(z.object({ archivo: localMedia, t: z.number(), volumen: z.number() })), fuentes: z.array(soundSourceSchema) });
+const catalogResultSchema = z.object({ proveedor: z.enum(["jamendo", "freesound"]), id: z.string(), titulo: z.string(), artista: z.string(),
+  duracion: z.number(), licencia: z.string(), origen: z.url(), previsualizacion: z.url().nullable() });
+const catalogResultsSchema = z.object({ proveedor: z.enum(["jamendo", "freesound"]), resultados: z.array(catalogResultSchema) });
+const catalogImportSchema = z.object({ archivo: z.string(), url: localMedia, ficha: soundSourceSchema });
 
 export function MontageEditor({ video, graphics, render, actions }: { video: StudioDetail["video"]; graphics: StudioStep; render: StudioStep; actions: EditorActions }) {
   const { endpoint, busy } = actions;
@@ -134,6 +243,12 @@ export function MontageEditor({ video, graphics, render, actions }: { video: Stu
   const [uploading, setUploading] = useState(false);
   const [soundSaved, setSoundSaved] = useState(false);
   const [videoError, setVideoError] = useState(false);
+  const [catalogProvider, setCatalogProvider] = useState<"jamendo" | "freesound">("jamendo");
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogResults, setCatalogResults] = useState<z.output<typeof catalogResultSchema>[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogBusy, setCatalogBusy] = useState(false);
+  const [effectTime, setEffectTime] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -157,6 +272,36 @@ export function MontageEditor({ video, graphics, render, actions }: { video: Stu
     finally { setUploading(false); }
   }
 
+  async function searchCatalog() {
+    setCatalogError("");
+    setCatalogBusy(true);
+    try {
+      const query = new URLSearchParams({ proveedor: catalogProvider, consulta: catalogQuery });
+      const result = await readApi(`${endpoint}/sonido/catalogo?${query}`, catalogResultsSchema);
+      setCatalogResults(result.resultados);
+      if (!result.resultados.length) setCatalogError("No se encontraron audios para esa búsqueda.");
+    } catch (failure) { setCatalogError(apiMessage(failure)); }
+    finally { setCatalogBusy(false); }
+  }
+
+  async function importCatalogItem(item: z.output<typeof catalogResultSchema>, target: "musica" | "efecto") {
+    if (!sound) return;
+    setCatalogError("");
+    setCatalogBusy(true);
+    try {
+      const result = await mutateApi("POST", `${endpoint}/sonido/catalogo/importar`, catalogImportSchema,
+        { proveedor: item.proveedor, id: item.id });
+      const nextSound = { ...sound,
+        fuentes: [...sound.fuentes.filter((source) => source.id !== result.ficha.id || source.proveedor !== result.ficha.proveedor), result.ficha],
+      };
+      if (target === "musica") nextSound.musica = result.url;
+      if (target === "efecto") nextSound.efectos = [...sound.efectos, { archivo: result.url, t: effectTime, volumen: 0.25 }];
+      setSound(nextSound);
+      setSoundSaved(false);
+    } catch (failure) { setCatalogError(apiMessage(failure)); }
+    finally { setCatalogBusy(false); }
+  }
+
   return <>
     <EditorPanel title="Video final" description={video.vence ? `Disponible hasta el ${displayDate(video.vence)}.` : undefined}>
       {video.vista && !videoError ? <div className="grid gap-3">
@@ -177,6 +322,8 @@ export function MontageEditor({ video, graphics, render, actions }: { video: Stu
           <Field><FieldLabel htmlFor="caption-size">Tamaño de subtítulos</FieldLabel><Input id="caption-size" name="tamano" type="number" min={14} max={100} defaultValue={Number(graphics.params.subtitulo_tam ?? 34)} required /></Field>
           <Field><FieldLabel htmlFor="transition">Transición</FieldLabel><NativeSelect id="transition" name="transicion" defaultValue={valueText(graphics.params.transicion, "corte")}>
             <option value="corte">Corte</option><option value="fundido">Fundido</option><option value="negro">Fundido a negro</option>
+            <option value="flash-through-white">Destello blanco</option><option value="wipe-left">Barrido lateral</option>
+            <option value="circle-open">Iris</option><option value="zoom-in">Zoom de entrada</option>
           </NativeSelect></Field>
         </div>
         <div><SaveButton busy={busy}>Guardar composición</SaveButton></div>
@@ -195,6 +342,37 @@ export function MontageEditor({ video, graphics, render, actions }: { video: Stu
           <Button type="button" variant="ghost" size="sm" onClick={() => { setSound({ ...sound, musica: null }); setSoundSaved(false); }}>Quitar música</Button></div>}
         <Field><FieldLabel htmlFor="sound-volume">Volumen de música ({Math.round(sound.volumen * 100)}%)</FieldLabel>
           <input id="sound-volume" type="range" min={0} max={1} step={0.01} className="accent-primary" value={sound.volumen} onChange={(event) => setSound({ ...sound, volumen: Number(event.target.value) })} /></Field>
+        <div className="grid gap-3 rounded-lg border p-3">
+          <h3 className="text-sm font-semibold">Catálogo de música y efectos</h3>
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+            <Field><FieldLabel htmlFor="sound-provider">Catálogo</FieldLabel><NativeSelect id="sound-provider" value={catalogProvider} onChange={(event) => setCatalogProvider(event.target.value === "freesound" ? "freesound" : "jamendo")}>
+              <option value="jamendo">Jamendo</option><option value="freesound">Freesound</option>
+            </NativeSelect></Field>
+            <Field><FieldLabel htmlFor="sound-search">Buscar audio</FieldLabel><Input id="sound-search" minLength={2} maxLength={120} value={catalogQuery} onChange={(event) => setCatalogQuery(event.target.value)} /></Field>
+            <div className="self-end"><Button type="button" variant="outline" disabled={busy || catalogBusy || catalogQuery.trim().length < 2} onClick={() => void searchCatalog()}>
+              <Search data-icon="inline-start" />Buscar
+            </Button></div>
+          </div>
+          {catalogError && <Alert>{catalogError}</Alert>}
+          {catalogBusy && <Alert tone="info">Consultando catálogo…</Alert>}
+          {catalogResults.map((item) => <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-[1fr_auto_auto] sm:items-center" key={`${item.proveedor}:${item.id}`}>
+            <div className="min-w-0"><p className="truncate text-sm font-medium">{item.titulo}</p><p className="text-xs text-muted-foreground">{item.artista} · {item.licencia}</p></div>
+            <Button type="button" variant="outline" size="sm" disabled={busy || catalogBusy || uploading} onClick={() => void importCatalogItem(item, "musica")}>Usar como música</Button>
+            <Button type="button" variant="outline" size="sm" disabled={busy || catalogBusy || uploading || sound.efectos.length >= 32} onClick={() => void importCatalogItem(item, "efecto")}>Agregar efecto</Button>
+          </div>)}
+          {sound.fuentes.length > 0 && <div className="grid gap-1 text-xs text-muted-foreground">{sound.fuentes.map((source) => <p key={`${source.proveedor}:${source.id}`}>
+            {source.atribucion} · <a className="underline" href={source.origen} target="_blank" rel="noreferrer">Fuente</a>
+          </p>)}</div>}
+        </div>
+        {sound.efectos.length > 0 && <div className="grid gap-3"><h3 className="text-sm font-semibold">Efectos de sonido</h3>
+          {sound.efectos.map((effect, index) => <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-[1fr_7rem_7rem_auto] sm:items-center" key={`${effect.archivo}:${index}`}>
+            <audio controls preload="metadata" className="w-full" src={effect.archivo} aria-label={`Efecto ${index + 1}`} />
+            <Field><FieldLabel htmlFor={`effect-time-${index}`}>Momento (s)</FieldLabel><Input id={`effect-time-${index}`} type="number" min={0} max={7205} step={0.1} value={effect.t} onChange={(event) => setSound({ ...sound, efectos: sound.efectos.map((entry, itemIndex) => itemIndex === index ? { ...entry, t: Number(event.target.value) } : entry) })} /></Field>
+            <Field><FieldLabel htmlFor={`effect-volume-${index}`}>Volumen</FieldLabel><Input id={`effect-volume-${index}`} type="number" min={0} max={1} step={0.05} value={effect.volumen} onChange={(event) => setSound({ ...sound, efectos: sound.efectos.map((entry, itemIndex) => itemIndex === index ? { ...entry, volumen: Number(event.target.value) } : entry) })} /></Field>
+            <Button type="button" variant="ghost" size="sm" onClick={() => { setSound({ ...sound, efectos: sound.efectos.filter((_, itemIndex) => itemIndex !== index) }); setSoundSaved(false); }}>Quitar</Button>
+          </div>)}
+          {sound.efectos.length < 32 && <Field><FieldLabel htmlFor="effect-time">Momento del próximo efecto (s)</FieldLabel><Input id="effect-time" type="number" min={0} max={7205} step={0.1} value={effectTime} onChange={(event) => setEffectTime(Number(event.target.value))} /></Field>}
+        </div>}
         <div className="flex flex-wrap items-center gap-3"><SaveButton busy={busy || uploading}>Guardar sonido</SaveButton>{soundSaved && <span className="text-sm text-muted-foreground" role="status">Banda sonora guardada.</span>}</div>
       </form> : !error && <Spinner />}
     </EditorPanel>

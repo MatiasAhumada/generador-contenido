@@ -10,9 +10,12 @@ import { apiMessage, jsonMap, mutateApi } from "./api";
 import { EditorPanel, SaveButton, formText } from "./editor-fields";
 import { ThemeToggle } from "./theme";
 
-const providers = [["cartesia", "Cartesia"], ["openrouter", "OpenRouter"]] as const;
-type Presence = Record<(typeof providers)[number][0], { puesta: boolean }>;
-const presenceSchema = z.object({ cartesia: z.object({ puesta: z.boolean() }), openrouter: z.object({ puesta: z.boolean() }) });
+type Provider = "cartesia" | "openrouter" | "jamendo" | "freesound";
+const providers: [Provider, string][] = [["cartesia", "Cartesia"], ["openrouter", "OpenRouter"],
+  ["jamendo", "Jamendo"], ["freesound", "Freesound"]];
+type Presence = Record<Provider, { puesta: boolean }>;
+const presenceSchema = z.object({ cartesia: z.object({ puesta: z.boolean() }), openrouter: z.object({ puesta: z.boolean() }),
+  jamendo: z.object({ puesta: z.boolean() }), freesound: z.object({ puesta: z.boolean() }) });
 
 export function StudioSettings({ quality, initialProviders }: { quality: string; initialProviders: Presence }) {
   const [presence, setPresence] = useState(initialProviders);

@@ -125,13 +125,13 @@ Reglas que valen para toda la API y no se repiten en cada fila:
 
 | | Ruta | Qué hace |
 |---|---|---|
-| `GET` | `/api/moodboard/{clave}/{origen}/{archivo}` | Sirve una lamina del banco de moodboards, que vive fuera de los proyectos. |
+| `GET` | `/api/moodboard/{clave}/{origen}/{archivo}` | Sirve una lámina privada del moodboard (`origen=banco` o `propuesta`); `?mini=1` devuelve una miniatura. |
 | `GET` | `/api/proyectos/{pid}/estilo` | Fotogramas ya extraidos y cuales estan elegidos ahora mismo. |
 | `POST` | `/api/proyectos/{pid}/estilo/guia` | Escribe la guia de estilo mirando los fotogramas elegidos. |
 | `PUT` | `/api/proyectos/{pid}/estilo/seleccion` | Guarda las imagenes de estilo elegidas en los params de assets. |
-| `GET` | `/api/proyectos/{pid}/moodboard` | Las referencias de estilo dibujadas a proposito para este estilo. |
-| `POST` | `/api/proyectos/{pid}/moodboard` | Dibuja las laminas de estilo. Quedan PROPUESTAS hasta que alguien las mira. |
-| `POST` | `/api/proyectos/{pid}/moodboard/aprobar` | Mete el moodboard en el banco del canal. Es la decision de una persona. |
+| `GET` | `/api/proyectos/{pid}/moodboard` | Devuelve ejes aprobados, propuestas y faltantes para las referencias del estilo. La clave deriva del contenido, por eso se comparte entre proyectos del mismo estudio. |
+| `POST` | `/api/proyectos/{pid}/moodboard` | Recibe `ejes` y correcciones opcionales `peticiones` por eje. Requiere tres referencias reales y guía escrita; las láminas quedan propuestas. |
+| `POST` | `/api/proyectos/{pid}/moodboard/aprobar` | Recibe `ejes` opcional (sin campo, aprueba todos los propuestos). Copia los seleccionados al banco compartido y marca obsoletas las escenas de todos los proyectos de ese estudio con la misma clave. |
 
 ## Grafismo: subtítulos y cartelas
 

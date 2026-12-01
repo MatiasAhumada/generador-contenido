@@ -29,7 +29,7 @@ const chat = z.object({ id: z.uuid(), ocupada: z.boolean(), turnos: z.array(z.ob
 const testEnv: NodeJS.ProcessEnv = { ...process.env, STUDIO_PROVIDER_MODE: "fixture", STUDIO_WRITE_MODE: "live",
   NODE_ENV: "production", STUDIO_SECRET_KEY: randomBytes(32).toString("base64"), STUDIO_PROVIDER_ACCOUNTS: "{}", STUDIO_ORIGIN: proxy.origin,
   STUDIO_FIXTURE_DELAY_MS: "80", STUDIO_POLL_MS: "130", NEXT_TELEMETRY_DISABLED: "1",
-  R2_ENDPOINT: "", R2_ACCOUNT_ID: "", R2_ACCESS_KEY_ID: "", R2_SECRET_ACCESS_KEY: "", R2_BUCKET_NAME: "", R2_PUBLIC_URL: "" };
+  R2_ENDPOINT: "", R2_ACCESS_KEY_ID: "", R2_SECRET_ACCESS_KEY: "", R2_BUCKET_NAME: "", R2_PUBLIC_URL: "" };
 
 function processOf(executable: string, args: string[], env = testEnv) {
   const child = spawn(executable, args, { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -120,7 +120,8 @@ test("ensayo de corte detrás de Nginx y paridad operativa de la API", { timeout
     const blocked = await client.post("/api/proyectos", { nombre: "Bloqueado" }, { headers: alice });
     assert.equal(blocked.status, 503);
     assert.equal(blocked.data.code, "CUTOVER_READ_ONLY");
-    assert.equal((await client.get("/a/demo/pasos/assets/v2/uno.png", { headers: { ...alice, Range: "bytes=0-2" } })).status, 206);
+    assert.equal((await client.get("/a/demo/pasos/assets/v2/uno.png", { headers: alice })).status, 404);
+    assert.equal((await client.get("/a/demo/pasos/guion/v1/guion.json", { headers: { ...alice, Range: "bytes=0-2" } })).status, 206);
 
     await flip(oldPort, "anterior");
     await flip(nextPort, "delta-ai-studio");

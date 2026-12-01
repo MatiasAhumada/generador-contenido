@@ -96,6 +96,7 @@ export function ProjectEditor({ initial, initialCost }: { initial: StudioDetail;
   const [cost, setCost] = useState(initialCost);
   const [tracked, setTracked] = useState(initial.trabajos.find(isActive)?.id);
   const [jobActive, setJobActive] = useState(Boolean(initial.trabajos.find(isActive)));
+  const [visualRevision, setVisualRevision] = useState(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -113,6 +114,7 @@ export function ProjectEditor({ initial, initialCost }: { initial: StudioDetail;
   }, [endpoint]);
 
   const onTerminal = useCallback((job: StudioJob) => {
+    setVisualRevision((revision) => revision + 1);
     void refresh().catch((failure) => setError(apiMessage(failure))).finally(() => setJobActive(false));
     if (job.estado_interno === "succeeded" && job.nombre === "pipeline" && job.paso === "render") {
       const url = new URL(window.location.href);
@@ -230,7 +232,7 @@ export function ProjectEditor({ initial, initialCost }: { initial: StudioDetail;
           <Tabs.Content value="material" className="grid min-w-0 gap-4"><MaterialEditor key={`${step("ingesta").version}-${step("brief").version}`} source={step("ingesta")} brief={step("brief")} actions={actions} /></Tabs.Content>
           <Tabs.Content value="guion" className="grid min-w-0 gap-4"><ScriptEditor key={step("guion").version} step={step("guion")} actions={actions} /></Tabs.Content>
           <Tabs.Content value="voz" className="grid min-w-0 gap-4"><VoiceEditor key={step("voz").version} voice={step("voz")} revision={step("revision_audio")} actions={actions} /></Tabs.Content>
-          <Tabs.Content value="imagenes" className="grid min-w-0 gap-4"><ImagesEditor key={step("assets").version} assets={step("assets")} actions={actions} /></Tabs.Content>
+          <Tabs.Content value="imagenes" className="grid min-w-0 gap-4"><ImagesEditor key={step("assets").version} assets={step("assets")} actions={actions} refreshKey={visualRevision} /></Tabs.Content>
           <Tabs.Content value="montaje" className="grid min-w-0 gap-4"><MontageEditor key={`${step("callouts").version}-${step("render").version}-${detail.video.vista}`} video={detail.video} graphics={step("callouts")} render={step("render")} actions={actions} /></Tabs.Content>
         </div>
         <aside aria-label="Estado del proyecto" className="grid min-w-0 gap-4">

@@ -11,6 +11,7 @@ const clipDigest = z.string().regex(/^[a-f0-9]{64}$/);
 const clipName = /^shot-[a-f0-9]{64}\.clip$/;
 const missing = z.object({ code: z.literal("ENOENT") });
 const oneDay = 24 * 60 * 60_000;
+export type ExportUsage = { totalBytes: number; intermediateBytes: number; exportBytes: number };
 
 function exportRoot() {
   return resolve(z.string().refine(isAbsolute).parse(process.env.STUDIO_EXPORT_ROOT || join(tmpdir(), "delta-studio-exports")));
@@ -101,4 +102,30 @@ export async function cleanRenderOrphans(exists: (id: string) => Promise<boolean
     else if (cached) await unlink(path).catch(() => {});
     else if (!await exists(id)) await removeExport(id);
   }
+}
+
+export async function measureExportUsage(): Promise<ExportUsage> {
+  const root = exportRoot();
+  const usage: ExportUsage = { totalBytes: 0, intermediateBytes: 0, exportBytes: 0 };
+  async function measure(directory: string): Promise<void> {
+    const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+      if (missing.safeParse(error).success) return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        await measure(path);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const info = await lstat(path).catch(() => null);
+      if (!info) continue;
+      usage.totalBytes += info.size;
+      if (entry.name.endsWith(".mp4")) usage.exportBytes += info.size;
+      else usage.intermediateBytes += info.size;
+    }
+  }
+  await measure(root);
+  return usage;
 }

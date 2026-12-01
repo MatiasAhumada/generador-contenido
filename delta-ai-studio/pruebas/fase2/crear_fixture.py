@@ -95,10 +95,15 @@ for owner in ("Alice", "Bob"):
                   "estilo": {"calidad": "high", "referencias": ["referencia.png"]}}}
         put(base / "presets.json", {"presets": [preset], "papelera": []})
         put(base / "ajustes.json", {"calidad_imagen": "medium", "onboarding_visto": False})
+        put(base / "estadisticas.json", {"version_formato": 2, "pasos": {"guion": [
+            {"fecha": "2026-11-29T12:00:00", "segundos": 12.5, "tamano": 100, "ok": True,
+             "ajuste": {"modelo": "claude-sonnet-4", "esfuerzo": "low"}, "proyecto": "demo"}
+        ]}})
         put(base / "recetas.json", {"recetas": [{"id": "rc1", "nombre": "Receta fixture", "pestana": "guion",
                                                 "tareas": {}, "ajustes": {}}], "por_defecto": {"guion": "rc1"}})
         item.update(presets="Alice/presets.json", bancoPresets="Alice/banco/presets",
-                    ajustes="Alice/ajustes.json", recetas="Alice/recetas.json")
+                    ajustes="Alice/ajustes.json", recetas="Alice/recetas.json",
+                    estadisticas="Alice/estadisticas.json")
     manifest["estudios"].append(item)
 
 put(root / "manifest.json", manifest)

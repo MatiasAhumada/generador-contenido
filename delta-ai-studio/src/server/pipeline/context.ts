@@ -34,6 +34,6 @@ export async function projectArtifact(context: Pick<StageContext, "project">, pa
 
 export async function projectBlob(context: StageContext, path: string) {
   const artifact = await projectArtifact(context, path);
-  if (artifact.remoteKey) return readImage(context.project.studioId, artifact.checksum, artifact.remoteKey, context.signal);
+  if (artifact.remoteKey) return readImage(context.project.studioId, artifact.checksum, artifact.remoteKey, artifact.remoteBucket, context.signal);
   return readBlob(artifact.checksum);
 }

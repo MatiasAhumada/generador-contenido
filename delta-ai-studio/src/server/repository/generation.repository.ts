@@ -11,6 +11,8 @@ import { findProject, saveLiveUnits, saveProjectFields, saveStepFields, touchPro
 import { appendEvent, assertProjectIdle, requireLease, withLease } from "./job.repository";
 import { writeStudio } from "./studio.repository";
 import { registerExport } from "./export.repository";
+import { cleanupRemoteMediaCopies } from "./media.repository";
+import { saveMoodboardProposal } from "./moodboard.repository";
 
 export async function loadGeneration(claim: JobClaim) {
   return withLease(claim, async (database, job) => {
@@ -20,11 +22,16 @@ export async function loadGeneration(claim: JobClaim) {
   });
 }
 
-async function connectArtifacts(database: Prisma.TransactionClient, studioId: string, projectId: string, base: string, drafts: ArtifactDraft[], versionId?: string) {
+async function connectArtifacts(database: Prisma.TransactionClient, studioId: string, projectId: string, base: string, drafts: ArtifactDraft[], versionId?: string,
+  attachToProject = true) {
   if (!drafts.length) return;
   const unique = [...new Map(drafts.map((file) => [file.checksum, file])).values()];
   await database.mediaArtifact.createMany({ data: unique.map((file) => ({ studioId, checksum: file.checksum,
-    bytes: file.bytes, remoteKey: file.remoteKey })), skipDuplicates: true });
+    bytes: file.bytes, remoteKey: file.remoteKey, remoteBucket: file.remoteBucket })), skipDuplicates: true });
+  for (const file of unique) {
+    await database.mediaArtifact.updateMany({ where: { studioId, checksum: file.checksum },
+      data: { remoteKey: file.remoteKey ?? null, remoteBucket: file.remoteBucket ?? null } });
+  }
   const registered = await database.mediaArtifact.findMany({ where: { studioId, checksum: { in: unique.map((file) => file.checksum) } } });
   const artifacts = new Map(registered.map((row) => [row.checksum, row]));
   const links = drafts.map((file) => {
@@ -32,7 +39,7 @@ async function connectArtifacts(database: Prisma.TransactionClient, studioId: st
     if (!row || row.bytes !== file.bytes) throw new StageFailure("INVALID_ARTIFACT", "El recurso preparado no coincide con el archivo registrado.");
     return { artifactId: row.id, path: file.projectPath ?? `${base}/${file.name}` };
   });
-  await database.projectArtifact.createMany({ data: links.map((link) => ({ projectId, ...link })), skipDuplicates: true });
+  if (attachToProject) await database.projectArtifact.createMany({ data: links.map((link) => ({ projectId, ...link })), skipDuplicates: true });
   if (versionId) await database.versionArtifact.createMany({ data: links.map((link) => ({ versionId, ...link })) });
 }
 
@@ -61,9 +68,13 @@ export async function publishStage(claim: JobClaim, step: VerticalStep, result: 
     const newPaths = new Set(project.files.map((file) => file.path));
     if (isEphemeral) {
       const base = `trabajos/${job.id}`;
-      await connectArtifacts(database, job.studioId, job.projectId, base, result.files);
-      for (const file of result.files) newPaths.add(`${base}/${file.name}`);
-      output = outputLinks(output, result.files, base);
+      const libraryMoodboard = job.kind === "moodboard";
+      await connectArtifacts(database, job.studioId, job.projectId, base, result.files, undefined, !libraryMoodboard);
+      if (libraryMoodboard) await saveMoodboardProposal(database, job.studioId, result.outputs, result.files);
+      if (!libraryMoodboard) {
+        for (const file of result.files) newPaths.add(`${base}/${file.name}`);
+        output = outputLinks(output, result.files, base);
+      }
     } else {
       if (result.scriptCorrection) {
         const script = project.steps.find((row) => row.key === "guion");
@@ -150,6 +161,7 @@ export async function publishStage(claim: JobClaim, step: VerticalStep, result: 
       result: resultView, message: `${step} listo`,
     }, { evento: "paso_publicado", version: versionNumber });
   });
+  await cleanupRemoteMediaCopies(result.files.filter((file) => file.remoteKey).map((file) => file.checksum));
 }
 
 export async function updateBudget(studioId: string, projectKey: string, amount: string | null) {

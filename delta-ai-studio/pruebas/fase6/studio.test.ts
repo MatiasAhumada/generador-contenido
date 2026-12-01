@@ -59,6 +59,13 @@ test("portal, edición, carga, cancelación y exportación desde el navegador", 
     await button(page, "Guardar material").click();
     await textVisible(page, "Material guardado.");
     await button(page, "Imágenes", "tab").click();
+    await textVisible(page, "Moodboard compartido");
+    await textVisible(page, "Elegí al menos tres referencias reales para crear el moodboard.");
+    await fit(page, 375, 812);
+    await button(page, "Cambiar tema").click();
+    assert.equal(await page.evaluate(() => document.documentElement.classList.contains("light")), true);
+    await button(page, "Cambiar tema").click();
+    assert.equal(await page.evaluate(() => document.documentElement.classList.contains("dark")), true);
     const file = await page.waitForSelector("input#visual-files:not(:disabled)");
     assert.ok(file);
     await file.uploadFile(resolve("public/studio-media/delta.png"));

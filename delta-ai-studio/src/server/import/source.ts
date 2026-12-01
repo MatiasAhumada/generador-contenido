@@ -29,6 +29,7 @@ const sourceSchema = z.strictObject({
     presets: sourceFile.optional(),
     bancoPresets: sourceFile.optional(),
     recetas: sourceFile.optional(),
+    estadisticas: sourceFile.optional(),
     historial: z.array(sourceFile).default([]),
   })).min(1),
 });
@@ -54,6 +55,7 @@ const encodedPaths = /\.(?:png|jpe?g|webp|gif|svg|wav|mp3|mp4|webm|srt|vtt|json|
 const sqliteDatePattern = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?$/;
 const dateHasOffset = /(?:Z|[+-]\d{2}:\d{2})$/;
 const remoteManifest = "_r2.json";
+const imageFile = /\.(?:png|jpe?g|webp|gif|svg|avif)$/i;
 
 export interface ImportFile {
   path: string;
@@ -174,6 +176,7 @@ export interface InventoryReport {
   warnings: { item: string; code: string }[];
   missing: number;
   remote: number;
+  statistics: number;
   invalid: number;
   collisions: number;
   currentUnits: number;
@@ -195,6 +198,18 @@ async function scanFiles(root: string, report: InventoryReport, item: string, di
       report.warnings.push({ item, code: "SYMLINK_IGNORED" });
       continue;
     }
+    if (entry.isFile() && entry.name === remoteManifest) {
+      const source = join(root, path);
+      const located = await realpath(source);
+      const manifest = await requiredDocument(root, located);
+      report.remote += Object.keys(optionalRecord(manifest.objetos)).length;
+      report.warnings.push({ item: `${item}/${path}`, code: "HISTORICAL_R2_MAP_IGNORED" });
+      continue;
+    }
+    if (entry.isFile() && imageFile.test(entry.name)) {
+      report.warnings.push({ item: `${item}/${path}`, code: "HISTORICAL_IMAGE_IGNORED" });
+      continue;
+    }
     if (entry.isDirectory()) {
       files.push(...await scanFiles(root, report, item, path));
       continue;
@@ -209,10 +224,6 @@ async function scanFiles(root: string, report: InventoryReport, item: string, di
       continue;
     }
     files.push({ path, source: located, ...await hashFile(located) });
-    if (entry.name === remoteManifest) {
-      const manifest = await requiredDocument(root, located);
-      report.remote += Object.keys(optionalRecord(manifest.objetos)).length;
-    }
   }
   return files;
 }
@@ -260,6 +271,12 @@ function mapReferences(values: JsonValue[], files: ImportFile[], report: Invento
     }
   }
   return paths;
+}
+
+function imageReferences(value: JsonValue): Set<string> {
+  const paths = new Set<string>();
+  pathReferences(value, paths);
+  return new Set([...paths].filter((path) => imageFile.test(path)));
 }
 
 function importUnits(input: SignedObject, offset: string) {
@@ -321,6 +338,14 @@ async function importSteps(root: string, state: SignedObject, offset: string, fi
     }
     const activeVersion = versions.find((version) => version.number === active);
     const units = importUnits(optionalRecord(step.unidades), offset);
+    const invalidated = z.array(z.string()).parse(step.invalidadas ?? []);
+    if (key === "assets") {
+      for (const unit of units) {
+        if (!imageReferences(unit.output.json).size || invalidated.includes(unit.key)) continue;
+        invalidated.push(unit.key);
+        report.warnings.push({ item: `${project}/assets/${unit.key}`, code: "IMAGE_REGENERATION_REQUIRED" });
+      }
+    }
     const outputs = snapshot(optionalRecord(step.salidas)).json;
     const params = snapshot(optionalRecord(step.params));
     const metadata = { ...step };
@@ -331,7 +356,7 @@ async function importSteps(root: string, state: SignedObject, offset: string, fi
       signature: signatureSchema.parse(step.firma) ?? activeVersion?.signature ?? null,
       ownSignature: signatureSchema.parse(step.firma_propia) ?? null,
       metadata: snapshot(metadata).json, units, versions,
-      invalidated: z.array(z.string()).parse(step.invalidadas ?? []),
+      invalidated,
     });
   }
   return steps;
@@ -351,6 +376,23 @@ async function readJournal(path: string, kind: string, optional: boolean, contai
   return content.split(/\r?\n/).filter((line) => line.trim()).map((line, position) => ({
     kind, position, data: snapshot(readSignedJson(line)).json,
   }));
+}
+
+async function readLegacyStatistics(path?: string) {
+  if (!path) return [];
+  const base = await realpath(dirname(path));
+  const located = await realpath(path);
+  const local = relative(base, located);
+  if (local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) throw new Error("Estadísticas fuera de la copia.");
+  const document = record(JSON.parse((await readFile(located, "utf8")).replace(/^\uFEFF/, "")));
+  const steps = optionalRecord(document.pasos);
+  const entries = [];
+  for (const [step, raw] of Object.entries(steps).sort(([left], [right]) => left.localeCompare(right, "en"))) {
+    const rows = z.array(z.unknown()).max(5000).parse(raw);
+    for (const row of rows) entries.push({ step, row: record(row) });
+  }
+  if (entries.length > 5000) throw new Error("El histórico estadístico supera el límite de importación.");
+  return entries.map((entry, position) => ({ kind: "estadistica", position, data: snapshot({ paso: entry.step, registro: entry.row }).json }));
 }
 
 async function projectInventory(path: string, folder: string, trashed: boolean, offset: string, report: InventoryReport) {
@@ -487,7 +529,7 @@ async function presetsInventory(presetsPath: string | undefined, bank: string | 
 export async function inventory(manifestPath: string) {
   const base = dirname(resolve(manifestPath));
   const manifest = sourceSchema.parse(JSON.parse(await readFile(manifestPath, "utf8").then((text) => text.replace(/^\uFEFF/, ""))));
-  const report: InventoryReport = { errors: [], warnings: [], missing: 0, remote: 0, invalid: 0, collisions: 0,
+  const report: InventoryReport = { errors: [], warnings: [], missing: 0, remote: 0, statistics: 0, invalid: 0, collisions: 0,
     currentUnits: 0, staleUnits: 0, signedCurrentSteps: 0, staleSteps: 0 };
   const access = await accessInventory(resolveSource(base, manifest.acceso));
   const studios = [];
@@ -525,6 +567,9 @@ export async function inventory(manifestPath: string) {
         const file = resolveSource(base, name);
         journals.push(...await readJournal(file, `global:${position}`, false, await realpath(dirname(file))));
       }
+      const statistics = await readLegacyStatistics(locate(item.estadisticas));
+      report.statistics += statistics.length;
+      journals.push(...statistics);
       studios.push({ owner, projects, settings, presets, recipes, journals });
     } catch {
       report.errors.push({ item: key, code: "INVALID_STUDIO_DATA" });

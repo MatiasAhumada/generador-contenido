@@ -32,6 +32,21 @@ cookie se sirve como `HttpOnly` y `SameSite=Lax` con `Secure` bajo HTTPS.
 El límite de intentos, el bloqueo y los eventos de login se persisten en
 PostgreSQL. Las cuentas inactivas pierden acceso a sus sesiones.
 
+## Primera cuenta de operación
+
+En una base vacía, creá el primer operador después de aplicar las migraciones:
+
+```powershell
+pnpm db:deploy
+pnpm operator:create
+```
+
+El comando solicita el usuario y nombre visible, y lee la contraseña sin
+mostrarla ni aceptarla como argumento. Crea la cuenta con rol de operación y su
+estudio dentro de una transacción. Si la base ya contiene usuarios o estudios,
+el comando se detiene sin modificarlos. Para bases que conservan cuentas del
+legado, usá el importador en vez de crear una segunda cuenta inicial.
+
 ## Inventario de una copia
 
 Prepará una copia autorizada de la base de acceso y un directorio por cuenta.
@@ -57,7 +72,8 @@ de los proyectos que carecen de zona. Usá uno que corresponda a la copia.
       "presets": "operador/presets.json",
       "bancoPresets": "operador/banco/presets",
       "recetas": "operador/recetas.json",
-      "historial": ["operador/bitacora_global.jsonl", "operador/coste_global.jsonl"]
+      "historial": ["operador/bitacora_global.jsonl", "operador/coste_global.jsonl"],
+      "estadisticas": "estadisticas.json"
     }
   ]
 }
@@ -87,9 +103,14 @@ valores usados en las firmas se dejan en su forma de origen. Las respuestas
 traducen las rutas a enlaces privados de los archivos registrados. Un
 manifiesto truncado o una versión activa ausente bloquea la aplicación.
 Los archivos faltantes y las referencias equivocadas se informan en el
-inventario. Los manifiestos de R2 quedan inventariados para integrar la
-entrega remota en la fase 4. Los objetos sin referencias se conservan hasta
-que el proceso de limpieza de almacenamiento pueda revisarlos.
+inventario. Las imágenes históricas y sus mapas `_r2.json` se omiten; las
+escenas activas que dependían de una imagen quedan invalidadas y el informe
+indica cuáles deben regenerarse. La configuración nueva de R2 empieza vacía.
+Las estadísticas históricas de `estadisticas.json` se guardan en el historial
+del estudio y se incluyen en las comparativas; las valoraciones futuras quedan
+vinculadas a trabajos nuevos. Si el archivo era global, decláralo en un solo
+estudio para evitar duplicar muestras. Los demás archivos de audio, guion y
+proyecto siguen sujetos a las reglas de importación existentes.
 
 ## Ensayo reproducible
 

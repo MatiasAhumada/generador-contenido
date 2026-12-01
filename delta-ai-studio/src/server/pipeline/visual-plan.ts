@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { asJsonObject } from "@/server/domain/json";
+import { moodboardKey } from "@/server/domain/moodboard";
 import { canonicalJson } from "@/server/domain/legacy-json";
-import { cardSchema, composition, graphicsOptions, imageOptions, sceneSchema, transition, unitFor, unitsOf, visualFeedback, type Composition, type Scene } from "@/server/domain/visual";
+import { presetIdSchema } from "@/server/domain/project-input";
+import { cameraMovement, cameraWindow, cardSchema, composition, graphicsOptions, imageOptions, sceneSchema, transition, unitFor, unitsOf, visualFeedback,
+  type CameraMovement, type Composition, type Scene } from "@/server/domain/visual";
 import type { ProjectDetails } from "@/server/repository/project.repository";
 import { StageFailure } from "@/server/errors/job-errors";
 import { wordMark } from "@/server/providers/cartesia";
 import { readBlob } from "@/server/storage/media";
 import { projectArtifact, stepOutputs, stepParams } from "./context";
+import { moodboardByKey } from "@/server/repository/moodboard.repository";
 
 const audioSchema = z.object({ pista: z.string().min(1), duracion: z.number().positive().max(7200),
   bloques: z.array(z.object({ id: z.string(), texto: z.string(), t_in: z.number().nullish(), t_out: z.number().nullish() })).max(1200),
@@ -60,6 +64,8 @@ export async function planScenes(project: ProjectDetails, references: string[], 
   const audio = await sourceAudio(project);
   const params = stepParams(project, "assets");
   const options = imageOptions(params);
+  const moodboard = await moodboardByKey(project.studioId, moodboardKey(references));
+  const moodboardRevision = moodboard?.revision ?? options.moodboardRevision;
   const unitOptions = unitsOf(params.unidades);
   const threshold = maxSceneSeconds.parse(params.max_s);
   const blocks = audio.bloques.filter((block) => block.t_in != null && block.t_out != null);
@@ -84,7 +90,7 @@ export async function planScenes(project: ProjectDetails, references: string[], 
       const direction = script || hint || "";
       const cartela = Object.hasOwn(unit, "cartela") ? cardSchema.safeParse(unit.cartela).data : options.cartelas[id];
       const fingerprint = visualHash({ id, text, direction, cartela: cartela ?? null, mode, ref: [...references, ...(units?.get(id) ?? [])],
-        style: options.guia, instructions: options.instrucciones, catalog: options.catalogo,
+        style: options.guia, moodboardRevision, instructions: options.instrucciones, catalog: options.catalogo,
         model: options.modelo_openrouter, resolution: options.resolution, format: projectFormat(project), intento: unit.intento ?? null,
         feedback: [...visualFeedback(params.feedback), ...visualFeedback(unit.feedback)] });
       scenes.push({ id, bloque: block.id, t_in: from, t_out: until, texto: text, direccion: direction, huella: fingerprint,
@@ -125,6 +131,40 @@ export function storedCompositions(project: ProjectDetails) {
   return compositionArray.safeParse(stepOutputs(project, "callouts").escenas);
 }
 
+const legacyMovementDocument = z.object({ movimientos: z.array(z.object({ id: presetIdSchema,
+  ventana_ini: cameraWindow, ventana_fin: cameraWindow }).loose()).max(600) });
+
+async function storedMovements(project: ProjectDetails): Promise<Map<string, CameraMovement>> {
+  const step = project.steps.find((row) => row.key === "callouts");
+  if (!step?.activeNumber) return new Map();
+  const declared = z.string().safeParse(asJsonObject(step.outputs).movimiento).data?.replace(/\\/g, "/");
+  const path = project.files.find((file) => declared && (file.path === declared || declared.endsWith(`/${file.path}`) || file.path.endsWith(`/${declared}`)))?.path ??
+    project.files.find((file) => file.path === `pasos/callouts/v${step.activeNumber}/movimiento.json`)?.path;
+  if (!path) return new Map();
+  try {
+    const artifact = await projectArtifact({ project }, path);
+    const document = legacyMovementDocument.parse(JSON.parse((await readBlob(artifact.checksum)).toString("utf8")));
+    return new Map(document.movimientos.map((entry) => [entry.id, cameraMovement.parse(entry)]));
+  } catch {
+    return new Map();
+  }
+}
+
+function defaultMovement(scene: Scene): CameraMovement {
+  const seed = Number.parseInt(scene.huella.slice(0, 8), 16);
+  const startSpan = 0.94;
+  const endSpan = seed % 2 ? 0.84 : 0.99;
+  const startX = 0.03 + ((seed >>> 8) % 7) / 100;
+  const startY = 0.03 + ((seed >>> 12) % 7) / 100;
+  const directionX = seed % 4 < 2 ? 1 : -1;
+  const directionY = seed % 8 < 4 ? -1 : 1;
+  const window = (x: number, y: number, span: number): [number, number, number, number] => [
+    Math.min(Math.max(x, 0), 1 - span), Math.min(Math.max(y, 0), 1 - span), span, span,
+  ];
+  return { ventana_ini: window(startX, startY, startSpan),
+    ventana_fin: window(startX + directionX * 0.035, startY + directionY * 0.035, endSpan) };
+}
+
 export async function composeScenes(project: ProjectDetails): Promise<Composition[]> {
   const scenes = await loadScenes(project);
   if (!scenes.length) throw new StageFailure("MISSING_SCENES", "Generá las imágenes antes de componer los planos.");
@@ -132,6 +172,7 @@ export async function composeScenes(project: ProjectDetails): Promise<Compositio
   const graphics = graphicsOptions.parse(params);
   const unitOptions = unitsOf(params.unidades);
   const audio = await sourceAudio(project);
+  const movements = await storedMovements(project);
   return scenes.map((scene) => {
     const unit = unitFor(unitOptions, scene.id);
     const marks = audio.palabras.filter((word) => word.s >= scene.t_in && word.s < scene.t_out);
@@ -149,7 +190,8 @@ export async function composeScenes(project: ProjectDetails): Promise<Compositio
         if (corrected) captions.push({ t_in: scene.t_in, t_out: scene.t_out, texto: corrected });
       }
     }
-    return { ...scene, subtitulos: captions, rotulo: z.string().max(100).safeParse(unit.rotulo).data ?? graphics.rotulos[scene.id] ?? "",
+    return { ...scene, movimiento: movements.get(scene.id) ?? defaultMovement(scene), subtitulos: captions,
+      rotulo: z.string().max(100).safeParse(unit.rotulo).data ?? graphics.rotulos[scene.id] ?? "",
       transicion: transition.safeParse(unit.transicion).data ?? graphics.transicion };
   });
 }

@@ -5,16 +5,20 @@ import { ApiError } from "@/server/errors/api-error";
 import { providerSecrets, storeProviderSecrets } from "@/server/repository/provider.repository";
 import { openSecret, sealSecret } from "@/server/security/provider-secret";
 
-const providers = ["cartesia", "openrouter"] as const;
-type Provider = (typeof providers)[number];
+const providers = ["cartesia", "openrouter", "jamendo", "freesound"] as const;
+type Provider = "cartesia" | "openrouter" | "jamendo" | "freesound";
 const secretValue = z.string().trim().min(1).max(1000).regex(/^[!-~]+$/);
 const update = z.union([secretValue, z.null(), z.object({ clave: secretValue.nullable() }).strict()]);
-const secretInput = z.object({ cartesia: update.optional(), openrouter: update.optional() }).strict();
-const endpoints = { cartesia: "https://api.cartesia.ai/voices?limit=1", openrouter: "https://openrouter.ai/api/v1/key" };
+const secretInput = z.object({ cartesia: update.optional(), openrouter: update.optional(),
+  jamendo: update.optional(), freesound: update.optional() }).strict();
+const endpoints: Record<Provider, string> = { cartesia: "https://api.cartesia.ai/voices?limit=1",
+  openrouter: "https://openrouter.ai/api/v1/key", jamendo: "https://api.jamendo.com/v3.0/tracks/",
+  freesound: "https://freesound.org/apiv2/me/" };
 
 function fromEnvironment(studioId: string): Record<Provider, string | undefined> {
   const source = studioProviders(studioId);
-  return { cartesia: source.cartesiaKey, openrouter: source.openRouterKey };
+  return { cartesia: source.cartesiaKey, openrouter: source.openRouterKey,
+    jamendo: source.jamendoClientId, freesound: source.freesoundApiKey };
 }
 
 export async function providerStatus(studioId: string) {
@@ -53,9 +57,12 @@ export async function checkProviders(studioId: string, signal: AbortSignal) {
       const key = await providerKey(studioId, proveedor);
       if (!key) return { proveedor, estado: "sin_clave", simulado: fixture };
       if (fixture) return { proveedor, estado: "ok", simulado: true };
-      const headers: Record<string, string> = { Authorization: `Bearer ${key}` };
+      const headers: Record<string, string> = {};
       if (proveedor === "cartesia") headers["Cartesia-Version"] = "2026-08-14";
-      const response = await axios.get(endpoints[proveedor], { headers, maxRedirects: 0, timeout: 8000, signal,
+      if (proveedor === "openrouter") headers.Authorization = `Bearer ${key}`;
+      if (proveedor === "freesound") headers.Authorization = `Token ${key}`;
+      const params = proveedor === "jamendo" ? { client_id: key, format: "json", limit: 1 } : undefined;
+      const response = await axios.get(endpoints[proveedor], { headers, params, maxRedirects: 0, timeout: 8000, signal,
         maxContentLength: 100_000, validateStatus: () => true });
       let estado = "error";
       if (response.status === 200) estado = "ok";

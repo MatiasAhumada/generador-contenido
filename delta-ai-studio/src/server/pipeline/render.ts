@@ -101,16 +101,43 @@ function encoding() {
 }
 
 async function clip(input: { name: string; frames: number; fps: number; size: string; from: string; previous?: string;
-  still?: boolean; tail?: boolean; transition?: Composition["transicion"] }, directory: string, signal: AbortSignal) {
+  still?: boolean; tail?: boolean; transition?: Composition["transicion"]; movement?: Composition["movimiento"] }, directory: string, signal: AbortSignal) {
   const duration = input.frames / input.fps;
-  const zoom = input.still ? "1" : "1+0.0009*on";
-  const motion = `zoompan=z='min(${zoom},1.10)':x='iw/2-iw/(2*zoom)':y='ih/2-ih/(2*zoom)':d=${input.frames}:s=${input.size}:fps=${input.fps}`;
-  const args = ["-i", input.from];
-  if (input.previous && input.transition === "fundido") {
-    const overlap = Math.min(0.28, duration / 3).toFixed(3);
-    const filters = `[0:v]${motion},format=yuv420p[new];[1:v]zoompan=z=1:d=${input.frames}:s=${input.size}:fps=${input.fps},format=yuv420p[old];` +
-      `[new][old]blend=all_expr='A*min(T/${overlap},1)+B*(1-min(T/${overlap},1))'[v]`;
-    args.push("-i", input.previous, "-filter_complex", filters, "-map", "[v]");
+  const [width, height] = input.size.split("x");
+  const frames = Math.max(input.frames - 1, 1);
+  let motion: string;
+  if (input.still) motion = `zoompan=z=1:x=iw/2-iw/(2*zoom):y=ih/2-ih/(2*zoom):d=${input.frames}:s=${input.size}:fps=${input.fps}`;
+  else if (input.movement) {
+    const [sx, sy, sw, sh] = input.movement.ventana_ini;
+    const [ex, ey, ew, eh] = input.movement.ventana_fin;
+    const progress = `(on/${frames})`;
+    const eased = `(3*${progress}*${progress}-2*${progress}*${progress}*${progress})`;
+    const interpolate = (start: number, end: number) => `(${start}+(${end}-${start})*${eased})`;
+    const zoomStart = Math.min(1.35, Math.max(1, 1 / Math.max(sw, sh)));
+    const zoomEnd = Math.min(1.35, Math.max(1, 1 / Math.max(ew, eh)));
+    const zoom = interpolate(zoomStart, zoomEnd);
+    const centerX = interpolate(sx + sw / 2, ex + ew / 2);
+    const centerY = interpolate(sy + sh / 2, ey + eh / 2);
+    const x = `min(max(iw*${centerX}-iw/(2*zoom),0),iw-iw/zoom)`;
+    const y = `min(max(ih*${centerY}-ih/(2*zoom),0),ih-ih/zoom)`;
+    motion = `zoompan=z='${zoom}':x='${x}':y='${y}':d=${input.frames}:s=${input.size}:fps=${input.fps}`;
+  } else {
+    const zoom = input.still ? "1" : "1+0.0009*on";
+    motion = `zoompan=z='min(${zoom},1.10)':x='iw/2-iw/(2*zoom)':y='ih/2-ih/(2*zoom)':d=${input.frames}:s=${input.size}:fps=${input.fps}`;
+  }
+  const transitionFilters: Record<Composition["transicion"], string | null> = {
+    corte: null, negro: null, fundido: "fade", "flash-through-white": "fadewhite",
+    "wipe-left": "wipeleft", "circle-open": "circleopen", "zoom-in": "zoomin",
+  };
+  const transitionType = input.transition ? transitionFilters[input.transition] : null;
+  const args = input.previous && transitionType
+    ? ["-loop", "1", "-framerate", String(input.fps), "-i", input.previous, "-i", input.from]
+    : ["-i", input.from];
+  if (input.previous && transitionType) {
+    const overlap = Math.min(0.35, duration / 3).toFixed(3);
+    const filters = `[0:v]fps=${input.fps},scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,format=yuv420p[old];` +
+      `[1:v]${motion},setsar=1,format=yuv420p[new];[old][new]xfade=transition=${transitionType}:duration=${overlap}:offset=0,format=yuv420p[v]`;
+    args.push("-filter_complex", filters, "-map", "[v]");
   } else {
     let filter = motion;
     if (input.transition === "negro") filter += `,fade=t=in:st=0:d=${Math.min(0.2, duration / 3)}`;
@@ -177,7 +204,7 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
     await page.setOfflineMode(true);
     const clips: string[] = [];
     const format = `${size.width}x${size.height}`;
-    let previous: string | undefined;
+    let previousEnd: string | undefined;
     let previousVisual: string | null = null;
     let reused = 0;
     let renderedFrames = 0;
@@ -194,14 +221,16 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
       const frames = Math.max(1, Math.round(scene.t_out * settings.fps) - Math.round(scene.t_in * settings.fps));
       renderedFrames += frames;
       const visual = visualHash({ image: scene.checksum ?? scene.huella, card: scene.cartela ?? null, label: scene.rotulo, palette: graphics.paleta });
-      const key = visualHash({ project: context.project.id, encoding: 1, visual, frames, fps: settings.fps, format,
-        transition: scene.transicion, previous: scene.transicion === "fundido" ? previousVisual : null });
+      const key = visualHash({ project: context.project.id, encoding: 2, visual, movement: scene.movimiento ?? null, frames, fps: settings.fps, format,
+        transition: scene.transicion, previous: scene.transicion === "corte" || scene.transicion === "negro" ? null : previousVisual });
       if (await reuseShot(key, join(directory, name))) reused++;
       else {
-        await clip({ name, frames, fps: settings.fps, size: format, from: frame, previous, still: Boolean(scene.cartela), transition: scene.transicion }, directory, signal);
+        await clip({ name, frames, fps: settings.fps, size: format, from: frame, previous: previousEnd,
+          still: Boolean(scene.cartela), transition: scene.transicion, movement: scene.movimiento }, directory, signal);
         await storeShot(key, join(directory, name));
       }
-      previous = frame;
+      previousEnd = `last-${index}.png`;
+      await ffmpeg(["-sseof", "-0.05", "-i", name, "-frames:v", "1", previousEnd], directory, signal);
       previousVisual = visual;
       clips.push(name);
     }
@@ -213,7 +242,7 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
     }
     await browser.close();
     browser = null;
-    const still = settings.cierre ? "closing.png" : previous;
+    const still = settings.cierre ? "closing.png" : previousEnd;
     if (!still) throw new StageFailure("MISSING_SHOTS", "El montaje no tiene planos.");
     const last = "tail.mp4";
     const tailFrames = Math.round(tailDuration * settings.fps);

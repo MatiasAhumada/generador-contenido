@@ -47,6 +47,16 @@ un segundo cargo. Si el resultado de una llamada es incierto, el trabajo queda
 en revisión y las nuevas operaciones de voz del proyecto se bloquean. La
 conciliación del consumo con el proveedor requiere intervención del operador.
 
+El operador con rol `admin` consulta `GET /api/operaciones-revision?proyecto=<id>`
+y `GET /api/operaciones-revision/<trabajo>/<operacion>`. `PATCH` sobre la
+operación recibe `resultado` (`cargo_confirmado`, `rechazo_confirmado` o
+`incierto`), `evidencia`, y cuando corresponda `monto_usd` y
+`referencia_proveedor`. La API guarda el usuario, la evidencia y el resultado
+en una auditoría idempotente sin devolver comprobantes ni secretos. Un cargo
+confirmado se registra una sola vez; si conserva el resultado, la cola reanuda
+esa operación. Si no, el trabajo queda fallido y evita repetir el cargo. El
+reintento automático requiere rechazo confirmado y disponibilidad de intentos.
+
 ## Verificación local
 
 Usá una base PostgreSQL desechable en loopback. Configurá `DATABASE_URL`,

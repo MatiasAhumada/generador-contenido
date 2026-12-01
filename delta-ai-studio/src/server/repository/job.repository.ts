@@ -189,13 +189,15 @@ export async function closeJob(claim: JobClaim, failure?: StageFailure): Promise
       if (error instanceof JobStopped) return;
       throw error;
     }
-    const changed = await database.jobOperation.updateMany({
+    await database.jobOperation.updateMany({
       where: { jobId: job.id, state: "inFlight" }, data: { state: "uncertain", resolvedAt: new Date() },
     });
-    const review = changed.count || await database.jobOperation.count({ where: { jobId: job.id, state: "uncertain" } });
+    const unresolved = await database.jobOperation.count({ where: { jobId: job.id, state: "uncertain" } });
+    const review = unresolved || failure?.code === "PROVIDER_RESULT_UNAVAILABLE";
     const finish = { leaseUntil: null, leaseId: null, heartbeatAt: null, endedAt: new Date() };
     if (review) {
-      await appendEvent(database, job, "fin", { ...finish, state: "review", errorCode: "PROVIDER_UNCERTAIN", message: SIGNAL_FOR_MESSAGES.degraded });
+      const errorCode = failure?.code === "PROVIDER_RESULT_UNAVAILABLE" ? failure.code : "PROVIDER_UNCERTAIN";
+      await appendEvent(database, job, "fin", { ...finish, state: "review", errorCode, message: SIGNAL_FOR_MESSAGES.degraded });
     } else if (job.cancelAt) {
       await appendEvent(database, job, "fin", { ...finish, state: "canceled", message: SIGNAL_FOR_MESSAGES.canceled });
     } else if (failure) {

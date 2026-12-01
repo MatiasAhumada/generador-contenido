@@ -2,23 +2,25 @@ import sharp from "sharp";
 import { z } from "zod";
 import type { ArtifactDraft, StageResult } from "@/server/domain/job";
 import { asJsonObject } from "@/server/domain/json";
+import { MOODBOARD_AXES, moodboardAxis, moodboardKey, moodboardAxesForScene } from "@/server/domain/moodboard";
 import { imageOptions, referenceIds, unitFor, unitsOf, visualFeedback } from "@/server/domain/visual";
 import { ProviderRejected, StageFailure } from "@/server/errors/job-errors";
 import { generateImage } from "@/server/providers/openrouter";
 import { codexJson } from "@/server/providers/codex";
-import { completedReceipt, finishCostOperation, rejectOperation, reserveCostOperation } from "@/server/repository/accounting.repository";
-import { readBlob } from "@/server/storage/media";
-import { putImage } from "@/server/storage/r2";
-import { draftArtifact, jsonDraft } from "./artifacts";
+import { completedReceipt, finishCostOperation, recordOperationReceipt, rejectOperation, reserveCostOperation } from "@/server/repository/accounting.repository";
+import { readBlob, readRecoveryBlob, removeRecoveryBlob } from "@/server/storage/media";
+import { putImage, r2Configured, readImageByChecksum } from "@/server/storage/r2";
+import { readImage } from "@/server/storage/r2";
+import { draftImageArtifact, jsonDraft } from "./artifacts";
 import { projectArtifact, projectBlob, stepOutputs, stepParams, type StageContext } from "./context";
 import { loadScenes, planScenes, projectFormat, visualHash } from "./visual-plan";
+import { approvedMoodboard } from "@/server/repository/moodboard.repository";
 
 const MAX_PIXELS = 32_000_000;
 const imageReceipt = z.object({ checksum: z.string().regex(/^[0-9a-f]{64}$/), bytes: z.string().regex(/^\d+$/) });
 const guideSchema = z.object({ guia: z.string().trim().min(1).max(10_000) });
 const catalogSchema = z.object({ personajes: z.array(z.string()).max(20), escenarios: z.array(z.string()).max(20), tono: z.string().max(1200) });
-const promptSchema = z.string().trim().min(1).max(3000);
-const boards = z.array(promptSchema).min(1).max(6);
+const moodboardRequests = z.partialRecord(moodboardAxis, z.string().trim().max(3000));
 
 export function optimizeImage(bytes: Buffer, width = 2048) {
   return sharp(bytes, { limitInputPixels: MAX_PIXELS, failOn: "error" }).autoOrient()
@@ -37,22 +39,60 @@ function fixtureImage(fingerprint: string, aspect: string) {
   <path fill="#15233a" d="M0 ${height * 0.91} Q ${width * 0.54} ${height * 0.70} ${width} ${height * 0.86}V${height}H0Z"/></svg>`);
 }
 
+async function sharedMoodboardTile(images: Buffer[]) {
+  const width = 1536;
+  const height = 1024;
+  const cellWidth = width / 2;
+  const cellHeight = height / 2;
+  const cells = await Promise.all(images.slice(0, 4).map(async (image, index) => ({
+    input: await sharp(image, { limitInputPixels: MAX_PIXELS }).resize(cellWidth, cellHeight, { fit: "cover" }).toBuffer(),
+    left: index % 2 * cellWidth, top: Math.floor(index / 2) * cellHeight,
+  })));
+  return sharp({ create: { width, height, channels: 3, background: "#ffffff" } }).composite(cells).webp({ quality: 88 }).toBuffer();
+}
+
+async function approvedMoodboardImage(studioId: string, entry: { artifact: { checksum: string; remoteKey: string | null; remoteBucket: string | null } }, signal: AbortSignal) {
+  if (!entry.artifact.remoteKey) return readBlob(entry.artifact.checksum);
+  try {
+    return await readImage(studioId, entry.artifact.checksum, entry.artifact.remoteKey, entry.artifact.remoteBucket, signal);
+  } catch (error) {
+    if (!(error instanceof StageFailure) || error.code !== "R2_OBJECT_MISSING") throw error;
+    return readBlob(entry.artifact.checksum);
+  }
+}
+
 async function generateShot(context: StageContext, name: string, unit: string, hash: string, prompt: string,
   options: ReturnType<typeof imageOptions>, getReferences: () => Promise<Buffer[]>): Promise<ArtifactDraft> {
   const fixture = context.payload.providerMode === "fixture";
   const aspect = projectFormat(context.project) === "horizontal" ? "16:9" : "9:16";
   const operation = `image:${hash}`;
   const studio = context.claim.studioId;
-  const remembered = imageReceipt.safeParse(await completedReceipt(context.project.id, operation));
+  const previousReceipt = await completedReceipt(context.project.id, operation);
+  const remembered = imageReceipt.safeParse(previousReceipt);
   let data: Buffer;
   let saved: ArtifactDraft;
-  if (remembered.success) {
-    data = await readBlob(remembered.data.checksum);
+  if (previousReceipt) {
+    if (!remembered.success) throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "El proveedor cobró una imagen cuyo comprobante no se puede recuperar.");
     saved = { name, checksum: remembered.data.checksum, bytes: BigInt(remembered.data.bytes) };
+    const recovery = await readRecoveryBlob(saved.checksum, saved.bytes);
+    if (recovery) data = recovery;
+    else if (r2Configured()) {
+      try {
+        data = await readImageByChecksum(studio, saved.checksum, context.signal);
+      } catch (error) {
+        if (error instanceof StageFailure && error.code !== "R2_OBJECT_MISSING") throw error;
+        try { data = await readBlob(saved.checksum); }
+        catch { throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "El proveedor cobró una imagen que ya no está disponible en el almacenamiento."); }
+      }
+    } else {
+      try { data = await readBlob(saved.checksum); }
+      catch { throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "El proveedor cobró una imagen cuyo archivo de recuperación ya no está disponible."); }
+    }
   } else {
     const refs = await getReferences();
     const rate = context.payload.imageRate ?? options.unitPrice;
-    await reserveCostOperation(context.claim, operation, rate, fixture);
+    await reserveCostOperation(context.claim, operation, rate, fixture,
+      { provider: "openrouter", model: options.modelo_openrouter, step: "assets", unit, characters: 0 });
     let cost: string | undefined;
     try {
       let raw = fixtureImage(hash, aspect);
@@ -62,17 +102,19 @@ async function generateShot(context: StageContext, name: string, unit: string, h
         cost = result.cost;
       }
       data = await optimizeImage(raw);
-      saved = await draftArtifact(name, data);
+      saved = await draftImageArtifact(name, data);
     } catch (error) {
       if (error instanceof ProviderRejected) await rejectOperation(context.claim, operation);
       throw error;
     }
+    const receipt = asJsonObject({ checksum: saved.checksum, bytes: saved.bytes.toString() });
+    await recordOperationReceipt(context.claim, operation, receipt);
     await finishCostOperation(context.claim, operation, { provider: "openrouter", step: "assets", unit,
-      model: options.modelo_openrouter, simulated: fixture, characters: 0, amount: cost,
-      receipt: { checksum: saved.checksum, bytes: saved.bytes.toString() } });
+      model: options.modelo_openrouter, simulated: fixture, characters: 0, amount: cost, receipt });
   }
-  const remoteKey = await putImage(studio, saved.checksum, data, context.signal);
-  return { ...saved, remoteKey };
+  const remote = await putImage(studio, saved.checksum, data, context.signal);
+  await removeRecoveryBlob(saved.checksum);
+  return { ...saved, remoteKey: remote?.key, remoteBucket: remote?.bucket };
 }
 
 export async function makeAssets(context: StageContext): Promise<StageResult> {
@@ -81,6 +123,9 @@ export async function makeAssets(context: StageContext): Promise<StageResult> {
   const units = unitsOf(params.unidades);
   const references = await Promise.all(options.referencias.map((path) => projectArtifact(context, path)));
   if (references.length > options.model.referencias) throw new StageFailure("OPENROUTER_REFERENCES", "El modelo elegido admite menos referencias.");
+  const sharedBoard = await approvedMoodboard(context.claim.studioId, moodboardKey(references.map((entry) => entry.checksum)));
+  const approvedImages = new Map<string, Buffer>();
+  for (const entry of sharedBoard?.entries ?? []) approvedImages.set(entry.axis, await optimizeImage(await approvedMoodboardImage(context.claim.studioId, entry, context.signal), 768));
   const referenceHashes = new Map<string, string[]>();
   const perUnit = new Map<string, string[]>();
   for (const [key, params] of Object.entries(units)) {
@@ -91,10 +136,16 @@ export async function makeAssets(context: StageContext): Promise<StageResult> {
     referenceHashes.set(id, (await Promise.all(paths.map((path) => projectArtifact(context, path)))).map((entry) => entry.checksum));
   }
   const normalized = new Map<string, Buffer>();
-  const loadReferences = async (id: string) => {
-    const aggregate = [...new Set([...options.referencias, ...(perUnit.get(id) ?? [])])];
-    if (aggregate.length > options.model.referencias) throw new StageFailure("OPENROUTER_REFERENCES", "El plano tiene más referencias que las admitidas por el modelo.");
-    const result = [];
+  const loadReferences = async (id: string, text: string) => {
+    const axisImages = moodboardAxesForScene(text).map((axis) => approvedImages.get(axis)).filter((image): image is Buffer => Boolean(image));
+    let boardTile: Buffer | null = null;
+    if (axisImages.length) boardTile = await sharedMoodboardTile(axisImages);
+    let sourcePaths = [...options.referencias, ...(perUnit.get(id) ?? [])];
+    if (boardTile) sourcePaths = perUnit.get(id) ?? [];
+    const aggregate = [...new Set(sourcePaths)];
+    if (aggregate.length + Number(Boolean(boardTile)) > options.model.referencias) throw new StageFailure("OPENROUTER_REFERENCES", "El plano tiene más referencias que las admitidas por el modelo.");
+    const result: Buffer[] = [];
+    if (boardTile) result.push(boardTile);
     for (const path of aggregate) {
       let image = normalized.get(path);
       if (!image) {
@@ -115,25 +166,27 @@ export async function makeAssets(context: StageContext): Promise<StageResult> {
   for (const [index, scene] of plan.entries()) {
     context.signal.throwIfAborted();
     const old = active.get(scene.id);
-    if (!chosen.has(scene.id) && old?.huella !== scene.huella) {
+    const oldFile = old?.imagen && context.project.files.some((file) => file.path === old.imagen || old.imagen?.endsWith(`/${file.path}`));
+    if (!chosen.has(scene.id) && (old?.huella !== scene.huella || Boolean(old?.imagen && !oldFile))) {
       stale.add(scene.id);
-      if (old?.imagen) scene.imagen = old.imagen;
-      if (old?.checksum) scene.checksum = old.checksum;
+      if (oldFile && old?.imagen) scene.imagen = old.imagen;
+      if (oldFile && old?.checksum) scene.checksum = old.checksum;
       continue;
     }
     if (scene.cartela) continue;
     const name = `${scene.id}.webp`;
     let image: ArtifactDraft;
-    if (old?.imagen && (old.huella === scene.huella || unitFor(units, scene.id).conservar === true)) {
+    if (old?.imagen && oldFile && (old.huella === scene.huella || unitFor(units, scene.id).conservar === true)) {
       const artifact = await projectArtifact(context, old.imagen);
       image = { name, checksum: artifact.checksum, bytes: artifact.bytes, remoteKey: artifact.remoteKey ?? undefined,
+        remoteBucket: artifact.remoteBucket ?? undefined,
         projectPath: old.imagen };
     } else {
       await context.update((index + 0.25) / plan.length, `Preparando la imagen de ${scene.id}`);
       const prompt = [options.guia, options.instrucciones, "Ilustra la escena sin subtítulos ni marcas comerciales.", scene.texto, scene.direccion,
         JSON.stringify(options.catalogo), ...visualFeedback(params.feedback), ...visualFeedback(unitFor(units, scene.id).feedback)]
         .filter(Boolean).join("\n").slice(0, 25_000);
-      image = await generateShot(context, name, scene.id, scene.huella, prompt, options, () => loadReferences(scene.id));
+      image = await generateShot(context, name, scene.id, scene.huella, prompt, options, () => loadReferences(scene.id, `${scene.texto}\n${scene.direccion}`));
     }
     files.push(image);
     scene.imagen = image.projectPath ?? image.name;
@@ -151,16 +204,30 @@ export async function designVisual(context: StageContext): Promise<StageResult> 
   const assets = stepParams(context.project, "assets");
   if (context.job.kind === "moodboard") {
     const options = imageOptions({ ...assets, ...opts });
-    const prompts = boards.parse(opts.peticiones ?? ["Paleta y luz", "Personajes y composición", "Ambientes y textura"]);
+    const references = referenceIds.parse(opts.referencias ?? options.referencias);
+    if (references.length < 3) throw new StageFailure("MOODBOARD_REFERENCES_REQUIRED", "Un moodboard necesita al menos tres referencias reales.");
+    const guide = z.string().trim().min(1).max(10_000).parse(opts.guia ?? options.guia);
+    const sourceArtifacts = await Promise.all(references.map((path) => projectArtifact(context, path)));
+    if (sourceArtifacts.length > options.model.referencias) throw new StageFailure("OPENROUTER_REFERENCES", "El moodboard supera las referencias admitidas por el modelo.");
+    const sourceBuffers = await Promise.all(references.map(async (path) => optimizeImage(await projectBlob(context, path), 768)));
+    const key = moodboardKey(sourceArtifacts.map((entry) => entry.checksum));
+    const axes = [...new Set(z.array(moodboardAxis).min(1).max(MOODBOARD_AXES.length).parse(opts.ejes ?? MOODBOARD_AXES.map((entry) => entry.id)))];
+    const requests = moodboardRequests.parse(opts.peticiones ?? {});
     const files = [];
-    for (const [index, prompt] of prompts.entries()) {
-      const unit = `moodboard-${index + 1}`;
-      const hash = visualHash({ unit, prompt, style: options.guia, model: options.modelo_openrouter, resolution: options.resolution, fixture,
+    for (const [index, axis] of axes.entries()) {
+      const definition = MOODBOARD_AXES.find((entry) => entry.id === axis);
+      if (!definition) throw new StageFailure("MOODBOARD_AXIS_UNKNOWN", "El eje del moodboard no existe.");
+      const request = requests[axis] ?? "";
+      const prompt = `${definition.prompt}\n${request}`.trim();
+      const unit = `moodboard-${axis}`;
+      const hash = visualHash({ unit, key, prompt, style: guide, model: options.modelo_openrouter, resolution: options.resolution, fixture,
         format: projectFormat(context.project) });
-      await context.update(index / prompts.length, `Preparando lámina ${index + 1}`);
-      files.push(await generateShot(context, `${unit}.webp`, unit, hash, `${options.guia}\n${prompt}`, options, async () => []));
+      await context.update(index / axes.length, `Preparando lámina ${index + 1} de ${axes.length}`);
+      files.push(await generateShot(context, `${axis}.webp`, unit, hash, `${guide}\n${prompt}`, options, async () => sourceBuffers));
     }
-    return { outputs: { laminas: files.map((file) => file.name), estado: "propuesto", resumen: `${files.length} láminas` }, files, size: files.length };
+    return { outputs: { clave: key, guia: guide, referencias: references.length,
+      laminas: axes.map((axis) => ({ eje: axis, nombre: `${axis}.webp`, peticion: requests[axis] ?? "" })),
+      estado: "propuesto", resumen: `${files.length} láminas propuestas` }, files, size: files.length };
   }
   if (context.job.kind === "style-guide") {
     const refs = referenceIds.parse(opts.referencias ?? imageOptions(assets).referencias);

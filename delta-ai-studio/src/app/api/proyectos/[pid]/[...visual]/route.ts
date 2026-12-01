@@ -4,7 +4,7 @@ import { slugSchema } from "@/server/domain/project-input";
 import { jsonBody, notFound, studioRoute } from "@/server/http/route";
 import { projectMedia } from "@/server/services/media.service";
 import { applyCaptures, captureInfo, createCapture, deleteCapture } from "@/server/services/capture.service";
-import { approveMoodboard, enqueueVisual, noteMutation, readVisual, retainScenes, saveVisual, uploadVisual } from "@/server/services/visual.service";
+import { approveMoodboard, enqueueVisual, importSoundCatalog, noteMutation, readVisual, retainScenes, saveVisual, searchSoundCatalog, uploadVisual } from "@/server/services/visual.service";
 import { jsonResponse } from "@/utils/handlers/apiError.handler";
 
 type Context = RouteContext<"/api/proyectos/[pid]/[...visual]">;
@@ -20,6 +20,11 @@ export function GET(request: Request, context: Context) {
     }
     const resource = visual.join("/");
     const query = new URL(request.url).searchParams;
+    if (resource === "sonido/catalogo") {
+      return jsonResponse(jsonObjectSchema.parse(await searchSoundCatalog(studioId, project, {
+        proveedor: query.get("proveedor"), consulta: query.get("consulta"),
+      }, request.signal)));
+    }
     if (resource === "capturas" || resource === "capturas/contexto") {
       return jsonResponse(jsonObjectSchema.parse(await captureInfo(studioId, project, query, resource.endsWith("/contexto"))));
     }
@@ -45,6 +50,10 @@ export function POST(request: Request, context: Context) {
     const project = slugSchema.parse(pid);
     const resource = visual.join("/");
     if (resource === "capturas") return jsonResponse(jsonObjectSchema.parse(await createCapture(request, studioId, project)), 201);
+    if (resource === "sonido/catalogo/importar") {
+      const body = await jsonBody(request, jsonObjectSchema, true);
+      return jsonResponse(jsonObjectSchema.parse(await importSoundCatalog(studioId, project, body, request.signal)), 201);
+    }
     if (resource === "repaso/imagenes" || resource === "estilo/referencias") return jsonResponse(await uploadVisual(request, studioId, project, resource), 201);
     if (resource === "sonido/archivos") return jsonResponse(await uploadVisual(request, studioId, project, resource, "audio"), 201);
     const body = await jsonBody(request, jsonObjectSchema, true);

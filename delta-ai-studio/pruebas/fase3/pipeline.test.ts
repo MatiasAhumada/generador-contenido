@@ -242,6 +242,26 @@ test("pipeline por HTTP con reinicios, leases, voz, presupuesto y SSE", { timeou
     const duplicateCharge = await getPrisma().costEvent.count({ where: { operationKey: { startsWith: ambiguous } } });
     assert.equal(duplicateCharge, 0);
     assert.equal((await client.post(`/api/proyectos/${ambiguousProject}/generar`, {}, { headers: alice })).status, 409);
+    const pending = await client.get(`/api/operaciones-revision?proyecto=${ambiguousProject}`, { headers: alice });
+    assert.equal(pending.status, 200, JSON.stringify(pending.data));
+    const operation = z.object({ operaciones: z.array(z.object({ operacion: z.string(), estado: z.string(), resultado_disponible: z.boolean() })) })
+      .parse(pending.data).operaciones[0];
+    assert.equal(operation.estado, "uncertain");
+    assert.equal(operation.resultado_disponible, false);
+    const operationPath = `/api/operaciones-revision/${ambiguous}/${encodeURIComponent(operation.operacion)}`;
+    assert.equal((await client.get(operationPath, { headers: bob })).status, 403);
+    const resolution = { resultado: "rechazo_confirmado", evidencia: "El proveedor confirmó el rechazo del fixture.", reintentar: true };
+    const resolved = await client.patch(operationPath, resolution, { headers: alice });
+    assert.equal(resolved.status, 200, JSON.stringify(resolved.data));
+    const repeated = await client.patch(operationPath, resolution, { headers: alice });
+    assert.equal(repeated.status, 200, JSON.stringify(repeated.data));
+    assert.equal(repeated.data.repetida, true);
+    const resumed = await until(() => read(ambiguous), (job) => job.estado_interno === "succeeded", "No se reanudó la operación resuelta");
+    assert.equal(resumed.estado_interno, "succeeded");
+    const reconciled = await getPrisma().costEvent.count({ where: { operationKey: `${ambiguous}:${operation.operacion}` } });
+    assert.equal(reconciled, 1);
+    const resolutions = await getPrisma().jobOperationResolution.count({ where: { jobId: ambiguous, operationKey: operation.operacion } });
+    assert.equal(resolutions, 1);
   } finally {
     await stop(processor);
     await stop(api);

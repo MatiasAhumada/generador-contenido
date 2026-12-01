@@ -20,7 +20,9 @@ const exportRoot = z.string().refine(isAbsolute).parse(process.env.STUDIO_EXPORT
 const api = axios.create({ baseURL: origin.origin, proxy: false, validateStatus: () => true, timeout: 15_000 });
 const record = z.record(z.string(), z.unknown());
 const job = z.object({ estado_interno: z.string(), error: z.string().nullable(), resultado: record.nullable() });
+const cameraWindow = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 const scene = z.object({ id: z.string(), imagen: z.string().optional(), checksum: z.string().optional(), t_in: z.number(), t_out: z.number(),
+  movimiento: z.object({ ventana_ini: cameraWindow, ventana_fin: cameraWindow }),
   subtitulos: z.array(z.object({ desde: z.number(), hasta: z.number(), texto: z.string() })).optional() });
 const project = z.object({ proyecto: z.object({ id: z.string() }), video: z.object({ estado: z.string() }),
   pasos: z.array(z.object({ id: z.string(), estado: z.string(), salidas: record })) });
@@ -62,7 +64,15 @@ async function login(username: string, password: string) {
   return { Cookie: cookie, "X-CSRF-Token": token.parse(active.data).csrfToken };
 }
 
-test("de la narración a un MP4 temporal, con almacenamiento, edición y reutilización", { timeout: 160_000 }, async () => {
+async function uploadStyleReferences(base: string, headers: { Cookie: string | undefined; "X-CSRF-Token": string }, images: Buffer[]) {
+  const form = new FormData();
+  images.forEach((bytes, index) => form.append("archivos", new Blob([new Uint8Array(bytes)], { type: "image/png" }), `referencia-${index + 1}.png`));
+  const response = await api.post(`${base}/estilo/referencias`, form, { headers });
+  assert.equal(response.status, 201, JSON.stringify(response.data));
+  return z.object({ archivos: z.array(z.object({ url: z.string() })).min(3) }).parse(response.data).archivos.map((file) => file.url);
+}
+
+test("de la narración a un MP4 temporal, con almacenamiento, edición y reutilización", { timeout: 240_000 }, async () => {
   const uploaded = new Map<string, Buffer>();
   let reads = 0;
   let failUploads = true;
@@ -93,7 +103,7 @@ test("de la narración a un MP4 temporal, con almacenamiento, edición y reutili
   const address = z.object({ port: z.number() }).parse(r2.address());
   const env = { ...process.env, STUDIO_PROVIDER_MODE: "fixture", STUDIO_ORIGIN: origin.origin, STUDIO_POLL_MS: "140",
     STUDIO_FIXTURE_DELAY_MS: "0", NEXT_TELEMETRY_DISABLED: "1", R2_ENDPOINT: `http://127.0.0.1:${address.port}`,
-    R2_ACCOUNT_ID: "", R2_ACCESS_KEY_ID: "fake-r2", R2_SECRET_ACCESS_KEY: "fake-secret", R2_BUCKET_NAME: "fixture-images", R2_PUBLIC_URL: "" };
+    R2_ACCESS_KEY_ID: "fake-r2", R2_SECRET_ACCESS_KEY: "fake-secret", R2_BUCKET_NAME: "fixture-images", R2_PUBLIC_URL: "" };
   let server: ChildProcess | undefined;
   let worker: ChildProcess | undefined;
   try {
@@ -123,7 +133,7 @@ test("de la narración a un MP4 temporal, con almacenamiento, edición y reutili
     };
     await run("generar", {});
     await put("pasos/render/params", { params: { ancho: 360, alto: 640, fps: 24, cierre: true } });
-    await put("callouts/plan", { transicion: "fundido", rotulos: { S001: "El taller" } });
+    await put("callouts/plan", { transicion: "wipe-left", rotulos: { S001: "El taller" } });
     const failed = await run("pasos/assets/ejecutar", {}, "failed");
     assert.equal(failed.error, "R2_UPLOAD_FAILED");
     assert.equal((await api.get(`${base}/previsualizacion`, { headers: alice })).status, 409);
@@ -162,6 +172,49 @@ test("de la narración a un MP4 temporal, con almacenamiento, edición y reutili
     const count = await getPrisma().costEvent.count({ where: { projectKey: pid, step: "assets", simulated: true } });
     assert.equal(count, 3);
 
+    const shade = Date.now() % 180 + 30;
+    const references = await Promise.all([
+      sharp({ create: { width: 84, height: 72, channels: 3, background: { r: shade, g: 72, b: 130 } } }).png().toBuffer(),
+      sharp({ create: { width: 84, height: 72, channels: 3, background: { r: 130, g: shade, b: 28 } } }).png().toBuffer(),
+      sharp({ create: { width: 84, height: 72, channels: 3, background: { r: 72, g: 130, b: shade } } }).png().toBuffer(),
+    ]);
+    const referenceUrls = await uploadStyleReferences(base, alice, references);
+    await put("estilo/seleccion", { guia: "Ilustración de colores planos y contornos limpios.", referencias: referenceUrls });
+    await run("moodboard", { ejes: ["cara", "objeto"], peticiones: { cara: "Mantener una expresión relajada." } });
+    const moodboard = z.object({ clave: z.string().regex(/^[a-f0-9]{64}$/), aprobado: z.array(z.object({ eje: z.string() })),
+      propuesto: z.array(z.object({ eje: z.string(), url: z.string(), peticion: z.string().nullable() })) });
+    const proposal = moodboard.parse((await api.get(`${base}/moodboard`, { headers: alice })).data);
+    assert.deepEqual(proposal.aprobado, []);
+    assert.deepEqual(proposal.propuesto.map((entry) => entry.eje).sort(), ["cara", "objeto"]);
+    assert.equal(proposal.propuesto.find((entry) => entry.eje === "cara")?.peticion, "Mantener una expresión relajada.");
+    assert.equal((await api.get(proposal.propuesto[0].url, { headers: bob })).status, 404);
+    assert.equal((await api.get(proposal.propuesto[0].url, { headers: alice })).status, 200);
+    const mini = await api.get(`${proposal.propuesto[0].url}?mini=1`, { headers: alice, responseType: "arraybuffer" });
+    assert.equal(mini.headers["content-type"], "image/webp");
+    assert.ok(Buffer.from(mini.data).byteLength > 0);
+    const approved = await api.post(`${base}/moodboard/aprobar`, { ejes: ["cara"] }, { headers: alice });
+    assert.equal(approved.status, 200, JSON.stringify(approved.data));
+    const mixedBoard = moodboard.parse((await api.get(`${base}/moodboard`, { headers: alice })).data);
+    assert.deepEqual(mixedBoard.aprobado.map((entry) => entry.eje), ["cara"]);
+    assert.deepEqual(mixedBoard.propuesto.map((entry) => entry.eje), ["objeto"]);
+    const staleAssets = z.object({ unidades_obsoletas: z.array(z.string()) }).parse((await api.get(`${base}/pasos/assets`, { headers: alice })).data);
+    assert.deepEqual(staleAssets.unidades_obsoletas, ["S001", "S002"]);
+    await run("pasos/assets/ejecutar", {});
+    const sharedPreview = await preview();
+    assert.notEqual(sharedPreview.escenas[0].checksum, after.escenas[0].checksum);
+    const secondProject = await api.post("/api/proyectos", { nombre: `Moodboard compartido ${Date.now()}`,
+      material: "Un segundo video reutiliza el estilo del mismo estudio." }, { headers: alice });
+    assert.equal(secondProject.status, 201, JSON.stringify(secondProject.data));
+    const secondId = z.object({ proyecto: z.object({ id: z.string() }) }).parse(secondProject.data).proyecto.id;
+    const secondBase = `/api/proyectos/${secondId}`;
+    const secondReferences = await uploadStyleReferences(secondBase, alice, references);
+    const secondStyle = await api.put(`${secondBase}/estilo/seleccion`, { guia: "La guía del segundo proyecto.", referencias: secondReferences }, { headers: alice });
+    assert.equal(secondStyle.status, 200, JSON.stringify(secondStyle.data));
+    const sharedBoard = moodboard.parse((await api.get(`${secondBase}/moodboard`, { headers: alice })).data);
+    assert.equal(sharedBoard.clave, mixedBoard.clave);
+    assert.deepEqual(sharedBoard.aprobado.map((entry) => entry.eje), ["cara"]);
+    assert.deepEqual(sharedBoard.propuesto.map((entry) => entry.eje), ["objeto"]);
+
     const form = new FormData();
     const reference = await sharp({ create: { width: 80, height: 70, channels: 4, background: { r: 80, g: 90, b: 120, alpha: 0.5 } } }).png().toBuffer();
     form.append("imagen", new Blob([new Uint8Array(reference)], { type: "image/png" }), "referencia.png");
@@ -185,8 +238,26 @@ test("de la narración a un MP4 temporal, con almacenamiento, edición y reutili
     soundtrack.append("audio", new Blob([new Uint8Array(sound.data)], { type: "audio/wav" }), "cama.wav");
     const soundUpload = await api.post(`${base}/sonido/archivos`, soundtrack, { headers: alice });
     assert.equal(soundUpload.status, 201, JSON.stringify(soundUpload.data));
-    const soundFile = z.object({ archivos: z.array(z.object({ url: z.string() })) }).parse(soundUpload.data).archivos[0].url;
-    await put("sonido", { musica: soundFile, volumen: 0.05, efectos: [{ archivo: soundFile, t: 0.1, volumen: 0.04 }] });
+    const searchJamendo = await api.get(`${base}/sonido/catalogo?proveedor=jamendo&consulta=ambiente`, { headers: alice });
+    assert.equal(searchJamendo.status, 200, JSON.stringify(searchJamendo.data));
+    const jamendo = z.object({ resultados: z.array(z.object({ id: z.string() }).passthrough()) }).parse(searchJamendo.data).resultados[0];
+    assert.ok(jamendo);
+    const jamendoImport = await api.post(`${base}/sonido/catalogo/importar`, { proveedor: "jamendo", id: jamendo.id }, { headers: alice });
+    assert.equal(jamendoImport.status, 201, JSON.stringify(jamendoImport.data));
+    const source = z.object({ proveedor: z.enum(["jamendo", "freesound"]), id: z.string(), titulo: z.string(), artista: z.string(),
+      licencia: z.string(), atribucion: z.string(), origen: z.url(), archivo: z.string() });
+    const jamendoSound = z.object({ url: z.string(), ficha: source }).parse(jamendoImport.data);
+    const searchFreesound = await api.get(`${base}/sonido/catalogo?proveedor=freesound&consulta=pulso`, { headers: alice });
+    assert.equal(searchFreesound.status, 200, JSON.stringify(searchFreesound.data));
+    const freesound = z.object({ resultados: z.array(z.object({ id: z.string() }).passthrough()) }).parse(searchFreesound.data).resultados[0];
+    assert.ok(freesound);
+    const freesoundImport = await api.post(`${base}/sonido/catalogo/importar`, { proveedor: "freesound", id: freesound.id }, { headers: alice });
+    assert.equal(freesoundImport.status, 201, JSON.stringify(freesoundImport.data));
+    const freesoundSound = z.object({ url: z.string(), ficha: source }).parse(freesoundImport.data);
+    assert.equal((await api.get(jamendoSound.url, { headers: bob })).status, 404);
+    assert.equal((await api.get(jamendoSound.url, { headers: alice })).status, 200);
+    await put("sonido", { musica: jamendoSound.url, volumen: 0.05,
+      efectos: [{ archivo: freesoundSound.url, t: 0.1, volumen: 0.04 }], fuentes: [jamendoSound.ficha, freesoundSound.ficha] });
     await put("cartelas", { plan: { S002: { titulo: "Aprender juntos", subtitulo: "El taller" } } });
     const mounted = result.parse((await run("generar", { tanda: "montaje" })).resultado);
     const view = await api.get(mounted.vista, { headers: alice, responseType: "arraybuffer" });

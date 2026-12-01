@@ -1,4 +1,5 @@
 import type { StepKey } from "@/constants/pipeline.constant";
+import type { Prisma } from "@/generated/prisma/client";
 import type { ArtifactDraft } from "@/server/domain/job";
 import { asJsonObject, type JsonObject } from "@/server/domain/json";
 import { restoreSnapshot, snapshot } from "@/server/domain/legacy-json";
@@ -41,8 +42,12 @@ export function attachVisualFiles(studioId: string, pid: string, folder: string,
     const project = await findProject(studioId, pid, database) ?? notFound();
     const paths = [];
     for (const file of files) {
+      const update: Prisma.MediaArtifactUpdateInput = {};
+      update.remoteKey = file.remoteKey ?? null;
+      update.remoteBucket = file.remoteBucket ?? null;
       const artifact = await database.mediaArtifact.upsert({ where: { studioId_checksum: { studioId, checksum: file.checksum } },
-        create: { studioId, checksum: file.checksum, bytes: file.bytes, remoteKey: file.remoteKey }, update: {} });
+        create: { studioId, checksum: file.checksum, bytes: file.bytes,
+          remoteKey: file.remoteKey ?? null, remoteBucket: file.remoteBucket ?? null }, update });
       const path = `${folder}/${file.name}`;
       await database.projectArtifact.create({ data: { projectId: project.id, path, artifactId: artifact.id } });
       paths.push(path);

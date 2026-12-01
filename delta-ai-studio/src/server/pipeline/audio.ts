@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ArtifactDraft, JobClaim, StageResult } from "@/server/domain/job";
 import { asJsonObject } from "@/server/domain/json";
 import { draftArtifact, jsonDraft } from "./artifacts";
 import { words, type ScriptBlock, type VoiceOptions } from "./text";
 import { assertCartesiaConfigured, durationFor, effectiveVoiceId, fixtureVoice, SAMPLE_RATE, synthesizeVoice, wordMark, type WordMark } from "@/server/providers/cartesia";
-import { finishOperation, rejectOperation, reserveOperation } from "@/server/repository/accounting.repository";
+import { completedReceipt, finishOperation, jobReceipt, recordOperationReceipt, rejectOperation, reserveOperation } from "@/server/repository/accounting.repository";
 import { ProviderRejected, StageFailure } from "@/server/errors/job-errors";
 import { readBlob } from "@/server/storage/media";
 
@@ -21,7 +22,7 @@ const receiptSchema = z.object({ checksum, bytes: z.string().regex(/^\d+$/), mar
 
 export interface AudioPart { id: string; blocks: string[]; pcm: Buffer; marks: WordMark[]; estimated: boolean; }
 export interface SpeechContext {
-  claim: JobClaim; signal: AbortSignal; voice: VoiceOptions; rate: string | null; fixture: boolean;
+  claim: JobClaim; projectId: string; signal: AbortSignal; voice: VoiceOptions; rate: string | null; fixture: boolean;
   update: (fraction: number, message: string) => Promise<void>;
 }
 
@@ -95,13 +96,15 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
   if (!context.fixture) await assertCartesiaConfigured(context.claim.studioId);
   if (!context.rate && !context.fixture) throw new StageFailure("VOICE_TARIFF_REQUIRED", "Configurá la tarifa de Cartesia antes de generar voz.");
   const characters = Array.from(text).length;
-  const reservation = await reserveOperation(context.claim, id, context.rate ?? "0", characters, context.fixture);
   const ids = blocks.map((block) => block.id);
+  const operation = `voice:${id}:${createHash("sha256").update(text).digest("hex")}`;
+  const previousJobReceipt = await jobReceipt(context.claim.id, id);
+  if (previousJobReceipt) return restoreSection(id, ids, previousJobReceipt);
+  const previousReceipt = await completedReceipt(context.projectId, operation);
+  if (previousReceipt) return restoreSection(id, ids, previousReceipt);
+  const reservation = await reserveOperation(context.claim, operation, context.rate ?? "0", characters, context.fixture, context.voice.modelo);
   if (reservation.receipt) {
-    const saved = receiptSchema.parse(reservation.receipt);
-    const pcm = await readBlob(saved.checksum);
-    if (BigInt(pcm.length) !== BigInt(saved.bytes)) throw new StageFailure("INVALID_ARTIFACT", "Falta el audio guardado de la sección.");
-    return { id, blocks: ids, pcm, marks: saved.marks, estimated: saved.estimated };
+    return restoreSection(id, ids, reservation.receipt);
   }
 
   try {
@@ -110,15 +113,25 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
     if (context.fixture) reply = await fixtureVoice(text, context.voice, context.signal);
     else reply = await synthesizeVoice(context.claim.studioId, text, context.voice, context.signal);
     const chunk = await draftArtifact(`${id}.pcm`, reply.pcm);
-    await finishOperation(context.claim, id, context.voice.modelo, characters, context.fixture,
-      asJsonObject({ checksum: chunk.checksum, bytes: chunk.bytes.toString(), marks: reply.marks, estimated: reply.estimated }));
+    const receipt = asJsonObject({ checksum: chunk.checksum, bytes: chunk.bytes.toString(), marks: reply.marks, estimated: reply.estimated });
+    await recordOperationReceipt(context.claim, operation, receipt);
+    await finishOperation(context.claim, operation, context.voice.modelo, characters, context.fixture, receipt);
     return { id, blocks: ids, pcm: reply.pcm, marks: reply.marks, estimated: reply.estimated };
   } catch (error) {
     if (error instanceof ProviderRejected || (context.fixture && context.signal.aborted)) {
-      await rejectOperation(context.claim, id);
+      await rejectOperation(context.claim, operation);
     }
     throw error;
   }
+}
+
+async function restoreSection(id: string, blocks: string[], rawReceipt: unknown): Promise<AudioPart> {
+  const saved = receiptSchema.parse(rawReceipt);
+  const pcm = await readBlob(saved.checksum).catch(() => null);
+  if (!pcm || BigInt(pcm.length) !== BigInt(saved.bytes) || createHash("sha256").update(pcm).digest("hex") !== saved.checksum) {
+    throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "Cartesia cobró una sección cuyo audio guardado ya no está disponible.");
+  }
+  return { id, blocks, pcm, marks: saved.marks, estimated: saved.estimated };
 }
 
 function rounded(time: number): number {

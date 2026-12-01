@@ -4,7 +4,7 @@ import { effortSchema, jobPayload, modelSchema } from "@/server/domain/job";
 import { slugSchema } from "@/server/domain/project-input";
 import { conflict, notFound } from "@/server/http/route";
 import { findProject } from "@/server/repository/project.repository";
-import { observations, storeRating } from "@/server/repository/statistics.repository";
+import { legacyObservations, observations, storeRating } from "@/server/repository/statistics.repository";
 
 export const ratingInput = z.object({ paso: stepKeySchema, proyecto: slugSchema.optional(), trabajo_id: z.uuid().optional(),
   valoracion: z.enum(["bien", "mal"]), nota: z.string().trim().max(400).default(""), modelo: modelSchema.optional(), esfuerzo: effortSchema.optional(),
@@ -21,6 +21,27 @@ function samples(rows: Awaited<ReturnType<typeof observations>>) {
   });
 }
 
+function asLegacyObject(value: unknown) {
+  return z.record(z.string(), z.unknown()).safeParse(value).data ?? {};
+}
+
+function previousSamples(rows: Awaited<ReturnType<typeof legacyObservations>>) {
+  return rows.flatMap((row) => {
+    const parsed = z.object({ paso: stepKeySchema, registro: z.record(z.string(), z.unknown()) }).safeParse(row.data);
+    if (!parsed.success) return [];
+    const record = parsed.data.registro;
+    const seconds = z.number().finite().positive().safeParse(record.segundos);
+    if (!seconds.success) return [];
+    const adjustment = asLegacyObject(record.ajuste);
+    return [{ trabajo_id: `legado-${row.position}`, paso: parsed.data.paso,
+      proyecto: z.string().safeParse(record.proyecto).data ?? "",
+      fecha: z.string().safeParse(record.fecha).data ?? "",
+      segundos: seconds.data, tamano: z.number().int().nonnegative().safeParse(record.tamano).data ?? 0,
+      modelo: z.string().safeParse(adjustment.modelo).data ?? "histórico",
+      esfuerzo: z.string().safeParse(adjustment.esfuerzo).data ?? "sin dato", simulado: false, valoracion: null }];
+  });
+}
+
 function median(values: number[]) {
   const sorted = [...values].sort((a, b) => a - b);
   const pivot = Math.floor(sorted.length / 2);
@@ -29,7 +50,9 @@ function median(values: number[]) {
 }
 
 export async function statistics(studioId: string, query: z.output<typeof statisticQuery>) {
-  const history = samples(await observations(studioId, query.paso));
+  const [current, previous] = await Promise.all([observations(studioId, query.paso), legacyObservations(studioId)]);
+  const legacy = previousSamples(previous).filter((item) => !query.paso || item.paso === query.paso);
+  const history = [...legacy, ...samples(current)];
   if (!query.paso) return { pasos: Object.fromEntries(STEP_KEYS.map((step) => {
     const times = history.filter((item) => item.paso === step).map((item) => item.segundos);
     return [step, { muestras: times.length, segundos: times.length ? median(times) : null }];

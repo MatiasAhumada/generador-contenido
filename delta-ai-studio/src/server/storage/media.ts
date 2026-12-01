@@ -1,13 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { copyFile, link, mkdir, open, readFile, rm, stat, type FileHandle } from "node:fs/promises";
+import { copyFile, link, mkdir, open, readFile, readdir, rename, rm, stat, unlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
+import { StageFailure } from "@/server/errors/job-errors";
 
 const localRoot = z.string().min(1).refine(isAbsolute);
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const recoveryFile = /^[a-f0-9]{64}\.webp$/;
+const RECOVERY_TTL_MS = 24 * 60 * 60_000;
+const RECOVERY_TEMP_TTL_MS = 15 * 60_000;
+const RECOVERY_LIMIT_BYTES = 512 * 1024 * 1024;
+const MAX_RECOVERY_IMAGE_BYTES = 20 * 1024 * 1024;
 const mediaTypes: Readonly<Record<string, string>> = {
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
   ".gif": "image/gif", ".avif": "image/avif", ".svg": "image/svg+xml",
@@ -37,8 +43,117 @@ function objectPath(root: string, checksum: string): string {
   return join(root, "objects", digestSchema.parse(checksum).slice(0, 2), checksum);
 }
 
+function recoveryRoot(root: string): string {
+  return join(root, "image-recovery");
+}
+
+function recoveryPath(checksum: string): string {
+  return join(recoveryRoot(mediaRoot()), `${digestSchema.parse(checksum)}.webp`);
+}
+
+async function recoveryUsage(root: string): Promise<number> {
+  const directory = recoveryRoot(root);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const entries = await readdir(directory, { withFileTypes: true });
+  let used = 0;
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!entry.isFile() || (!recoveryFile.test(entry.name) && !entry.name.endsWith(".pending"))) continue;
+    const path = join(directory, entry.name);
+    const info = await stat(path).catch(() => null);
+    if (!info) continue;
+    const lifetime = entry.name.endsWith(".pending") ? RECOVERY_TEMP_TTL_MS : RECOVERY_TTL_MS;
+    if (now - info.mtimeMs >= lifetime) {
+      await rm(path, { force: true });
+      continue;
+    }
+    used += info.size;
+  }
+  return used;
+}
+
+export async function stageRecoveryBlob(source: string, checksum: string, bytes: bigint): Promise<void> {
+  const root = mediaRoot();
+  const directory = recoveryRoot(root);
+  const target = join(directory, `${digestSchema.parse(checksum)}.webp`);
+  if (bytes <= 0n || bytes > BigInt(MAX_RECOVERY_IMAGE_BYTES)) {
+    throw new StageFailure("IMAGE_RECOVERY_LIMIT", "La imagen supera el tamaño permitido para recuperación temporal.");
+  }
+  const existing = await stat(target).catch(() => null);
+  if (existing) {
+    if (Date.now() - existing.mtimeMs < RECOVERY_TTL_MS) {
+      const checked = await hashFile(target);
+      if (checked.checksum !== checksum || checked.bytes !== bytes) throw new Error("El archivo de recuperación no coincide con su checksum.");
+      return;
+    }
+    await rm(target, { force: true });
+  }
+  const used = await recoveryUsage(root);
+  if (used + Number(bytes) > RECOVERY_LIMIT_BYTES) {
+    throw new StageFailure("IMAGE_RECOVERY_LIMIT", "El espacio temporal de recuperación de imágenes alcanzó su límite.");
+  }
+  const pending = join(directory, `.${randomUUID()}.pending`);
+  try {
+    await copyFile(source, pending);
+    const checked = await hashFile(pending);
+    if (checked.checksum !== checksum || checked.bytes !== bytes) throw new Error("El origen cambió durante la preparación.");
+    await rename(pending, target);
+  } finally {
+    await rm(pending, { force: true });
+  }
+}
+
+export async function readRecoveryBlob(checksum: string, bytes: bigint): Promise<Buffer | null> {
+  const path = recoveryPath(checksum);
+  try {
+    const content = await readFile(path);
+    const info = await stat(path);
+    if (Date.now() - info.mtimeMs >= RECOVERY_TTL_MS) {
+      await rm(path, { force: true });
+      return null;
+    }
+    if (BigInt(content.byteLength) !== bytes || createHash("sha256").update(content).digest("hex") !== checksum) {
+      await rm(path, { force: true });
+      return null;
+    }
+    return content;
+  } catch (error) {
+    if (z.object({ code: z.literal("ENOENT") }).safeParse(error).success) return null;
+    throw error;
+  }
+}
+
+export function removeRecoveryBlob(checksum: string): Promise<void> {
+  return rm(recoveryPath(checksum), { force: true });
+}
+
+export async function cleanupImageRecovery(): Promise<number> {
+  return recoveryUsage(mediaRoot());
+}
+
+export async function measureImageRecoveryUsage(): Promise<number> {
+  const directory = recoveryRoot(mediaRoot());
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+    if (z.object({ code: z.literal("ENOENT") }).safeParse(error).success) return [];
+    throw error;
+  });
+  let used = 0;
+  for (const entry of entries) {
+    if (!entry.isFile() || !recoveryFile.test(entry.name)) continue;
+    const info = await stat(join(directory, entry.name)).catch(() => null);
+    if (info) used += info.size;
+  }
+  return used;
+}
+
 export async function readBlob(checksum: string): Promise<Buffer> {
   return readFile(objectPath(mediaRoot(), checksum));
+}
+
+export async function removeBlob(checksum: string): Promise<void> {
+  await unlink(objectPath(mediaRoot(), checksum)).catch((error: unknown) => {
+    if (!z.object({ code: z.literal("ENOENT") }).safeParse(error).success) throw error;
+  });
 }
 
 export function copyBlob(checksum: string, destination: string): Promise<void> {

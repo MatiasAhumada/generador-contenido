@@ -7,14 +7,14 @@ import { readRange } from "./media";
 
 const location = z.object({ endpoint: z.url(), key: z.string().min(1), secret: z.string().min(1),
   bucket: z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/), publicUrl: z.url().optional() });
+type R2Settings = { endpoint: string; key: string; secret: string; bucket: string; publicUrl?: string };
 const remoteMissing = z.object({ $metadata: z.object({ httpStatusCode: z.literal(404) }) });
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 function configuration() {
   const env = process.env;
-  if (![env.R2_ENDPOINT, env.R2_ACCOUNT_ID, env.R2_ACCESS_KEY_ID, env.R2_SECRET_ACCESS_KEY, env.R2_BUCKET_NAME, env.R2_PUBLIC_URL].some(Boolean)) return null;
-  const endpoint = env.R2_ENDPOINT || (env.R2_ACCOUNT_ID && `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`);
-  const settings = location.safeParse({ endpoint, key: env.R2_ACCESS_KEY_ID, secret: env.R2_SECRET_ACCESS_KEY,
+  if (![env.R2_ENDPOINT, env.R2_ACCESS_KEY_ID, env.R2_SECRET_ACCESS_KEY, env.R2_BUCKET_NAME, env.R2_PUBLIC_URL].some(Boolean)) return null;
+  const settings = location.safeParse({ endpoint: env.R2_ENDPOINT, key: env.R2_ACCESS_KEY_ID, secret: env.R2_SECRET_ACCESS_KEY,
     bucket: env.R2_BUCKET_NAME, publicUrl: env.R2_PUBLIC_URL || undefined });
   if (!settings.success) throw new StageFailure("R2_CONFIG_INCOMPLETE", "Completá la configuración privada de R2.");
   const url = new URL(settings.data.endpoint);
@@ -28,7 +28,15 @@ export function r2State() {
   catch { return "incompleto"; }
 }
 
-function connect(settings: z.output<typeof location>) {
+export function r2Configured(): boolean {
+  return Boolean(configuration());
+}
+
+export function r2BucketName(): string | null {
+  return configuration()?.bucket ?? null;
+}
+
+function connect(settings: R2Settings) {
   return new S3Client({ region: "auto", endpoint: settings.endpoint, forcePathStyle: true, maxAttempts: 2,
     requestChecksumCalculation: "WHEN_REQUIRED", responseChecksumValidation: "WHEN_REQUIRED",
     credentials: { accessKeyId: settings.key, secretAccessKey: settings.secret } });
@@ -39,7 +47,7 @@ function scopedKey(studioId: string, checksum: string): string {
   return `delta-studio/${studio}/images/${checksum}.webp`;
 }
 
-export async function putImage(studioId: string, checksum: string, data: Buffer, signal: AbortSignal): Promise<string | undefined> {
+export async function putImage(studioId: string, checksum: string, data: Buffer, signal: AbortSignal): Promise<{ key: string; bucket: string } | undefined> {
   const settings = configuration();
   if (!settings) return undefined;
   const key = scopedKey(studioId, checksum);
@@ -48,7 +56,7 @@ export async function putImage(studioId: string, checksum: string, data: Buffer,
     await client.send(new PutObjectCommand({ Bucket: settings.bucket, Key: key,
       Body: data, ContentLength: data.byteLength, ContentType: "image/webp", CacheControl: "private, no-store" }),
     { abortSignal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]) });
-    return key;
+    return { key, bucket: settings.bucket };
   } catch {
     signal.throwIfAborted();
     throw new StageFailure("R2_UPLOAD_FAILED", "No se pudo publicar la imagen en R2.");
@@ -57,9 +65,10 @@ export async function putImage(studioId: string, checksum: string, data: Buffer,
   }
 }
 
-export async function readImage(studioId: string, checksum: string, key: string, signal: AbortSignal): Promise<Buffer> {
+export async function readImage(studioId: string, checksum: string, key: string, bucket: string | null, signal: AbortSignal): Promise<Buffer> {
   const settings = configuration();
-  if (!settings || key !== scopedKey(studioId, checksum)) throw new StageFailure("R2_CONFIG_INCOMPLETE", "Falta el acceso privado al objeto de R2.");
+  if (!settings) throw new StageFailure("R2_CONFIG_INCOMPLETE", "Falta el acceso privado al objeto de R2.");
+  if (bucket !== settings.bucket || key !== scopedKey(studioId, checksum)) throw new StageFailure("R2_OBJECT_MISSING", "La imagen no pertenece al bucket activo.");
   const client = connect(settings);
   try {
     const image = await client.send(new GetObjectCommand({ Bucket: settings.bucket, Key: key }),
@@ -77,7 +86,14 @@ export async function readImage(studioId: string, checksum: string, key: string,
   }
 }
 
-export async function serveImage(request: Request, studioId: string, artifact: { checksum: string; bytes: bigint; remoteKey: string }): Promise<Response> {
+export async function readImageByChecksum(studioId: string, checksum: string, signal: AbortSignal): Promise<Buffer> {
+  const key = scopedKey(studioId, checksum);
+  const settings = configuration();
+  if (!settings) throw new StageFailure("R2_CONFIG_INCOMPLETE", "Falta el acceso privado al objeto de R2.");
+  return readImage(studioId, checksum, key, settings.bucket, signal);
+}
+
+export async function serveImage(request: Request, studioId: string, artifact: { checksum: string; bytes: bigint; remoteKey: string; remoteBucket: string | null }): Promise<Response> {
   const size = Number(artifact.bytes);
   const headers = new Headers({ "Cache-Control": "private, no-store", "Accept-Ranges": "bytes",
     "Content-Type": "image/webp", "X-Content-Type-Options": "nosniff" });
@@ -88,7 +104,7 @@ export async function serveImage(request: Request, studioId: string, artifact: {
     return new Response(null, { status: 416, headers });
   }
   try {
-    const content = await readImage(studioId, artifact.checksum, artifact.remoteKey, request.signal);
+    const content = await readImage(studioId, artifact.checksum, artifact.remoteKey, artifact.remoteBucket, request.signal);
     if (span) {
       headers.set("Content-Range", `bytes ${span.start}-${span.end}/${size}`);
       headers.set("Content-Length", String(span.end - span.start + 1));

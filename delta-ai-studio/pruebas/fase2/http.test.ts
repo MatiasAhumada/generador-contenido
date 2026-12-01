@@ -10,7 +10,6 @@ const responseClient = axios.create({ baseURL, validateStatus: () => true, proxy
 const expectedSchema = z.record(z.string(), z.object({
   estados: z.record(z.string(), z.object({ firma: z.string(), estado: z.string() })),
   unidades_obsoletas: z.array(z.string()),
-  imagen: z.string(),
 }));
 const expectedFile = z.string().min(1).parse(process.env.PHASE2_TEST_EXPECTED);
 const expected = expectedSchema.parse(JSON.parse(await readFile(expectedFile, "utf8")));
@@ -54,30 +53,32 @@ test("fase 2 conserva firmas y aplica el aislamiento y el ciclo de vida por HTTP
     assert.equal(response.status, 200, JSON.stringify(response.data));
     const project = projectSchema.parse(response.data);
     for (const step of project.pasos) {
-      assert.deepEqual({ firma: step.firma, estado: step.estado }, expected[owner].estados[step.id], `${owner} ${step.id}`);
+      const previous = expected[owner].estados[step.id];
+      assert.equal(step.firma, previous.firma, `${owner} ${step.id} firma`);
+      assert.equal(step.estado, step.id === "assets" ? "obsoleto" : previous.estado, `${owner} ${step.id} estado`);
     }
     const assets = project.pasos.find((step) => step.id === "assets");
     assert.ok(assets);
-    assert.deepEqual(assets.unidades_obsoletas, expected[owner].unidades_obsoletas);
-    assert.equal(assets.salidas.archivo, "/a/demo/pasos/assets/v2/uno.png");
+    assert.deepEqual(assets.unidades_obsoletas, [...new Set([...expected[owner].unidades_obsoletas, "escena:1"])].sort());
+    assert.equal(assets.estado, "obsoleto");
+    assert.equal(assets.salidas.archivo, "");
     const media = await responseClient.get("/a/demo/pasos/assets/v2/uno.png", { headers, responseType: "text" });
-    assert.equal(media.status, 200);
-    assert.equal(media.data, expected[owner].imagen);
-    const partial = await responseClient.get("/a/demo/pasos/assets/v2/uno.png", { headers: { ...headers, Range: "bytes=0-2" }, responseType: "text" });
-    assert.equal(partial.status, 206);
-    assert.equal(partial.data, owner.slice(0, 3));
-    const invalid = await responseClient.get("/a/demo/pasos/assets/v2/uno.png", { headers: { ...headers, Range: "bytes=10000-" } });
-    assert.equal(invalid.status, 416);
+    assert.equal(media.status, 404);
   }
 
   const settings = await responseClient.put("/api/ajustes", { calidad_imagen: "high", onboarding_visto: false }, { headers: alice });
   assert.equal(settings.status, 200);
+  const statistics = await responseClient.get("/api/estadisticas?paso=guion&tamano=200", { headers: alice });
+  const parsedStatistics = z.object({ historial: z.array(z.object({ modelo: z.string(), segundos: z.number(), proyecto: z.string() })),
+    comparativa: z.array(z.object({ modelo: z.string(), segundos: z.number() })) }).parse(statistics.data);
+  assert.deepEqual(parsedStatistics.historial.map((entry) => [entry.modelo, entry.segundos, entry.proyecto]), [["claude-sonnet-4", 12.5, "demo"]]);
+  assert.deepEqual(parsedStatistics.comparativa.map((entry) => [entry.modelo, entry.segundos]), [["claude-sonnet-4", 25]]);
   assert.equal((await responseClient.put("/api/ajustes", { onboarding_visto: true }, { headers: { ...alice, Origin: "https://otro-host.test" } })).status, 403);
   assert.deepEqual(z.object({ ajustes: object }).parse((await responseClient.get("/api/ajustes", { headers: bob })).data).ajustes,
     { calidad_imagen: "low", onboarding_visto: false });
   assert.equal((await responseClient.get("/api/recetas", { headers: alice })).status, 200);
   assert.deepEqual(z.object({ recetas: z.array(object) }).parse((await responseClient.get("/api/recetas", { headers: bob })).data).recetas, []);
-  assert.equal((await responseClient.get("/api/presets-canal/estilo_fixture/miniatura", { headers: alice })).status, 200);
+  assert.equal((await responseClient.get("/api/presets-canal/estilo_fixture/miniatura", { headers: alice })).status, 404);
   assert.equal((await responseClient.get("/api/presets-canal/estilo_fixture/miniatura", { headers: bob })).status, 404);
   const presetList = await responseClient.get("/api/presets-light", { headers: alice });
   assert.equal(presetList.status, 200);

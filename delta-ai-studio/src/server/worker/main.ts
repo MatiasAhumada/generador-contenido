@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { getPrisma } from "@/lib/prisma";
 import { cleanupExpiredExports, cleanupOrphans } from "@/server/repository/export.repository";
+import { cleanupAllRemoteMediaCopies } from "@/server/repository/media.repository";
 import { removeWorker, touchWorker } from "@/server/repository/operations.repository";
 import { providerMode } from "@/server/config/worker";
+import { cleanupImageRecovery } from "@/server/storage/media";
 import { runQueue } from "./queue";
 
 const shutdown = new AbortController();
@@ -16,8 +18,10 @@ async function maintainExports(signal: AbortSignal) {
   while (!signal.aborted) {
     try {
       await cleanupExpiredExports();
+      await cleanupImageRecovery();
       if (Date.now() >= orphansAfter) {
         await cleanupOrphans();
+        await cleanupAllRemoteMediaCopies();
         orphansAfter = Date.now() + 30 * 60_000;
       }
     } catch {

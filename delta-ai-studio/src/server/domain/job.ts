@@ -77,7 +77,7 @@ export const jobPayload = z.object({
 });
 
 export interface JobClaim { id: string; studioId: string; leaseId: string; kind?: string; }
-export interface ArtifactDraft { name: string; checksum: string; bytes: bigint; remoteKey?: string; projectPath?: string; }
+export interface ArtifactDraft { name: string; checksum: string; bytes: bigint; remoteKey?: string; remoteBucket?: string; projectPath?: string; }
 export interface PublishedUnit { key: string; outputs: import("./json").JsonObject; stale?: boolean; }
 export interface ExportDraft { id: string; checksum: string; bytes: bigint; }
 export interface StageResult {

@@ -73,3 +73,13 @@ export function studioRoute(request: Request, mutation: boolean, action: (studio
     return action(studioId);
   });
 }
+
+export function operatorRoute(request: Request, mutation: boolean,
+  action: (studioId: string, userId: number) => Promise<Response>) {
+  return route(async () => {
+    const { studioId, user } = await authenticatedStudio(request, mutation);
+    if (user.role !== "admin") throw new ApiError(403, "OPERATIONS_ONLY", "La revisión de consumos requiere acceso de operación.");
+    if (mutation) assertWritesAllowed();
+    return action(studioId, user.id);
+  });
+}

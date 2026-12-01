@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import axios from "axios";
 import { z } from "zod";
 import { adjustment, createJobInput, requestKey } from "@/server/domain/job";
 import { asJsonObject, jsonObjectSchema, type JsonObject } from "@/server/domain/json";
 import { pipelineSignatures } from "@/server/domain/pipeline";
+import { MOODBOARD_AXES, moodboardAxis } from "@/server/domain/moodboard";
 import { presetIdSchema } from "@/server/domain/project-input";
 import { projectFileUrl, publicProjectJson, signedProjectSteps } from "@/server/domain/project-view";
 import { cards, directions, graphicPalette, graphicsOptions, imageModels, referenceIds, renderOptions, soundtrack, unitFor, unitsOf, visualProposal } from "@/server/domain/visual";
@@ -10,13 +12,18 @@ import { ApiError } from "@/server/errors/api-error";
 import { StageFailure } from "@/server/errors/job-errors";
 import { conflict, notFound } from "@/server/http/route";
 import { stepParams } from "@/server/pipeline/context";
-import { draftArtifact } from "@/server/pipeline/artifacts";
+import { draftArtifact, draftImageArtifact } from "@/server/pipeline/artifacts";
+import { removeRecoveryBlob } from "@/server/storage/media";
 import { layerSvg } from "@/server/pipeline/compositor";
 import { optimizeImage } from "@/server/pipeline/images";
 import { composeScenes, loadScenes, projectFormat, sourceAudio, storedScenes } from "@/server/pipeline/visual-plan";
 import type { ProjectDetails } from "@/server/repository/project.repository";
 import { attachVisualFiles, editProjectConfig, proposalJob, updateVisualParams, visualProject } from "@/server/repository/visual.repository";
+import { cleanupRemoteMediaCopies } from "@/server/repository/media.repository";
+import { approveMoodboardForProject, moodboardForProject } from "@/server/repository/moodboard.repository";
 import { putImage } from "@/server/storage/r2";
+import { providerKey } from "@/server/services/provider.service";
+import { providerMode } from "@/server/config/worker";
 import { enqueueJob } from "./job.service";
 
 const visualNote = z.object({ id: z.uuid(), t: z.number().min(0).max(7200), texto: z.string().trim().min(1).max(6000),
@@ -25,8 +32,11 @@ const noteInput = visualNote.pick({ t: true, texto: true, plano: true, imagenes:
 const notes = z.array(visualNote).max(400);
 const maxAttachment = 10 * 1024 * 1024;
 const maxRequest = 25 * 1024 * 1024;
+const maxSoundBytes = 10 * 1024 * 1024;
 const mountNote = z.string().max(10_000);
-const transitionCatalog = [{ id: "corte", nombre: "Corte" }, { id: "fundido", nombre: "Fundido" }, { id: "negro", nombre: "Fundido a negro" }];
+const transitionCatalog = [{ id: "corte", nombre: "Corte" }, { id: "fundido", nombre: "Fundido" },
+  { id: "negro", nombre: "Fundido a negro" }, { id: "flash-through-white", nombre: "Destello blanco" },
+  { id: "wipe-left", nombre: "Barrido lateral" }, { id: "circle-open", nombre: "Iris" }, { id: "zoom-in", nombre: "Zoom de entrada" }];
 const sceneId = z.string().regex(/^S\d{3}$/);
 
 export function unitEdits(previous: unknown, edits: Record<string, JsonObject>) {
@@ -108,7 +118,7 @@ export async function readVisual(studioId: string, pid: string, resource: string
   if (resource === "assets/hechos") return expose(project, { planos: scenes.filter((scene) => scene.imagen || scene.cartela), escenas: scenes,
     total: scenes.length, obsoletos: signatures.staleUnits("assets") });
   if (resource === "catalogo") return { catalogo: assets.catalogo ?? {} };
-  if (resource === "moodboard") return { aprobado: expose(project, assets.moodboard ?? []), propuesto: (await proposalJob(studioId, pid, "moodboard"))?.result ?? null };
+  if (resource === "moodboard") return moodboardForProject(studioId, project, referenceIds.safeParse(assets.referencias).data ?? []);
   if (resource === "direccion") return { plan: unitPlan(assets, "direccion"), planos: scenes.map((scene) => scene.id) };
   if (resource === "redactor") return { plan: unitPlan(assets, "redactor") };
   if (resource === "conservacion") return { unidades: signatures.units("assets"), obsoletas: signatures.staleUnits("assets"),
@@ -140,10 +150,15 @@ async function sourceAudioForPreview(project: ProjectDetails) {
 }
 
 export async function saveVisual(studioId: string, pid: string, resource: string, input: JsonObject) {
-  if (resource === "estilo/seleccion") return updateVisualParams(studioId, pid, "assets", (_prev, project) => ({
-    referencias: imagePaths(project, referenceIds.parse(input.referencias ?? [])),
-    ...(Object.hasOwn(input, "guia") && { guia: z.string().max(10_000).parse(input.guia) }),
-  }));
+  if (resource === "estilo/seleccion") {
+    const project = await visualProject(studioId, pid);
+    const references = imagePaths(project, referenceIds.parse(input.referencias ?? []));
+    const moodboard = await moodboardForProject(studioId, project, references);
+    return updateVisualParams(studioId, pid, "assets", () => ({
+      referencias: references, moodboardRevision: moodboard.revision,
+      ...(Object.hasOwn(input, "guia") && { guia: z.string().max(10_000).parse(input.guia) }),
+    }));
+  }
   if (resource === "catalogo") return updateVisualParams(studioId, pid, "assets", () => ({ catalogo: jsonObjectSchema.parse(input.catalogo ?? {}) }));
   if (resource === "direccion" || resource === "redactor") {
     const plan = directions.parse(input.plan ?? {});
@@ -171,6 +186,7 @@ export async function saveVisual(studioId: string, pid: string, resource: string
       const mediaType = /\.(?:mp3|wav|m4a|ogg|flac)$/i;
       if (sound.musica) sound.musica = filePaths(project, [sound.musica], mediaType)[0];
       for (const effect of sound.efectos) effect.archivo = filePaths(project, [effect.archivo], mediaType)[0];
+      for (const source of sound.fuentes) source.archivo = filePaths(project, [source.archivo], mediaType)[0];
       return { sonido: asJsonObject(JSON.parse(JSON.stringify(sound))) };
     });
   }
@@ -223,8 +239,16 @@ export async function enqueueVisual(studioId: string, pid: string, resource: str
   if (resource === "estilo/guia" || resource === "catalogo/proponer" || resource === "moodboard" || resource === "escenarios") {
     const types: Record<string, string> = { "estilo/guia": "style-guide", "catalogo/proponer": "catalog-design", "moodboard": "moodboard", "escenarios": "catalog-design" };
     const project = await visualProject(studioId, pid);
-    if (input.referencias) input.referencias = imagePaths(project, referenceIds.parse(input.referencias));
-    if (resource === "moodboard" && input.peticiones) z.array(z.string().min(1).max(3000)).min(1).max(6).parse(input.peticiones);
+    if (resource === "moodboard") {
+      const assets = stepParams(project, "assets");
+      const references = imagePaths(project, referenceIds.parse(input.referencias ?? assets.referencias ?? []));
+      if (references.length < 3) conflict("Un moodboard necesita al menos tres referencias reales.");
+      const guide = z.string().trim().min(1).max(10_000).parse(input.guia ?? assets.guia ?? "");
+      input.referencias = references;
+      input.guia = guide;
+      input.ejes = [...new Set(z.array(moodboardAxis).min(1).max(MOODBOARD_AXES.length).parse(input.ejes ?? MOODBOARD_AXES.map((entry) => entry.id)))];
+      input.peticiones = z.partialRecord(moodboardAxis, z.string().trim().max(3000)).parse(input.peticiones ?? {});
+    } else if (input.referencias) input.referencias = imagePaths(project, referenceIds.parse(input.referencias));
     return enqueueJob(studioId, createJobInput.parse({ ...payload, tipo: types[resource], opciones: { visual: input, note: input.peticion } }), idempotencyKey);
   }
   if (resource === "repaso/aplicar") {
@@ -267,14 +291,16 @@ export async function retainScenes(studioId: string, pid: string, input: unknown
 
 export async function approveMoodboard(studioId: string, pid: string, input: JsonObject) {
   const id = z.uuid().optional().parse(input.trabajo_id);
-  const proposal = await proposalJob(studioId, pid, "moodboard", id);
-  if (!proposal || !proposal.result) notFound();
-  const selected = referenceIds.parse(asJsonObject(proposal.result).laminas);
-  const next = await updateVisualParams(studioId, pid, "assets", (_previous, project) => {
-    const paths = imagePaths(project, selected);
-    return { moodboard: paths, referencias: paths };
-  });
-  return { aprobado: next.moodboard };
+  if (id) {
+    const proposal = await proposalJob(studioId, pid, "moodboard", id);
+    if (!proposal || !proposal.result) notFound();
+    const project = await visualProject(studioId, pid);
+    const assets = stepParams(project, "assets");
+    const current = await moodboardForProject(studioId, project, referenceIds.safeParse(assets.referencias).data ?? []);
+    if (asJsonObject(proposal.result).clave !== current.clave) conflict("Las referencias del estilo cambiaron desde esa propuesta.");
+  }
+  const axes = z.array(moodboardAxis).min(1).max(MOODBOARD_AXES.length).optional().parse(input.ejes);
+  return approveMoodboardForProject(studioId, pid, axes);
 }
 
 export async function readVisualForm(request: Request) {
@@ -299,14 +325,162 @@ export async function readVisualForm(request: Request) {
   catch { throw new ApiError(400, "INVALID_ATTACHMENT", "La carga de archivos no es válida."); }
 }
 
+const catalogProvider = z.enum(["jamendo", "freesound"]);
+const catalogIdentifier = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
+const catalogResult = z.object({ proveedor: catalogProvider, id: catalogIdentifier, titulo: z.string().max(200),
+  artista: z.string().max(200), duracion: z.number().nonnegative(), licencia: z.string().max(500),
+  origen: z.url(), previsualizacion: z.url().nullable() });
+
+type CatalogProvider = "jamendo" | "freesound";
+type CatalogResult = { proveedor: CatalogProvider; id: string; titulo: string; artista: string; duracion: number;
+  licencia: string; origen: string; previsualizacion: string | null };
+
+function fixtureSound(provider: CatalogProvider, id: string): CatalogResult | null {
+  const rows: CatalogResult[] = [
+    { proveedor: "jamendo", id: "fixture-ambient-01", titulo: "Ambiente de fixture", artista: "Delta Fixture",
+      duracion: 45, licencia: "CC BY-NC 4.0", origen: "https://www.jamendo.com/track/fixture-ambient-01", previsualizacion: null },
+    { proveedor: "freesound", id: "fixture-effect-01", titulo: "Pulso breve de fixture", artista: "Delta Fixture",
+      duracion: 2, licencia: "CC0", origen: "https://freesound.org/s/fixture-effect-01", previsualizacion: null },
+  ];
+  return rows.find((row) => row.proveedor === provider && row.id === id) ?? null;
+}
+
+function waveFixture(): Buffer {
+  const frames = 22_050;
+  const data = Buffer.alloc(44 + frames * 2);
+  data.write("RIFF", 0, "ascii");
+  data.writeUInt32LE(data.byteLength - 8, 4);
+  data.write("WAVEfmt ", 8, "ascii");
+  data.writeUInt32LE(16, 16);
+  data.writeUInt16LE(1, 20);
+  data.writeUInt16LE(1, 22);
+  data.writeUInt32LE(44_100, 24);
+  data.writeUInt32LE(88_200, 28);
+  data.writeUInt16LE(2, 32);
+  data.writeUInt16LE(16, 34);
+  data.write("data", 36, "ascii");
+  data.writeUInt32LE(frames * 2, 40);
+  return data;
+}
+
+export async function searchSoundCatalog(studioId: string, pid: string, input: { proveedor: unknown; consulta: unknown }, signal: AbortSignal) {
+  await visualProject(studioId, pid);
+  const provider = catalogProvider.parse(input.proveedor);
+  const query = z.string().trim().min(2).max(120).parse(input.consulta);
+  if (providerMode() === "fixture") {
+    const results = provider === "jamendo" ? [fixtureSound("jamendo", "fixture-ambient-01")] : [fixtureSound("freesound", "fixture-effect-01")];
+    return { proveedor: provider, resultados: results.filter((result) => result !== null && result.titulo.toLowerCase().includes(query.toLowerCase())) };
+  }
+  const key = await providerKey(studioId, provider);
+  if (!key) throw new ApiError(409, "PROVIDER_KEY_REQUIRED", `Configurá la clave de ${provider} para buscar audio.`);
+  try {
+    if (provider === "jamendo") {
+      const response = await axios.get("https://api.jamendo.com/v3.0/tracks/", { params: {
+        client_id: key, format: "json", limit: 15, search: query, audioformat: "mp31", audiodlformat: "mp32",
+      }, maxRedirects: 0, timeout: 12_000, maxContentLength: 1_000_000, signal });
+      const rows = z.object({ results: z.array(z.record(z.string(), z.unknown())) }).parse(response.data).results;
+      return { proveedor: provider, resultados: rows.flatMap((row) => {
+        const id = catalogIdentifier.safeParse(row.id).data;
+        const title = z.string().max(200).safeParse(row.name).data;
+        if (!id || !title) return [];
+        return [catalogResult.parse({ proveedor: provider, id, titulo: title,
+          artista: z.string().max(200).safeParse(row.artist_name).data ?? "",
+          duracion: z.number().nonnegative().safeParse(row.duration).data ?? 0,
+          licencia: z.string().max(500).safeParse(row.license_ccurl).data ?? "Licencia indicada en Jamendo",
+          origen: z.url().parse(row.shareurl), previsualizacion: z.url().nullable().safeParse(row.audio).data ?? null })];
+      }) };
+    }
+    const response = await axios.get("https://freesound.org/apiv2/search/", { params: {
+      query, page_size: 15, fields: "id,name,username,duration,license,url,previews",
+    }, headers: { Authorization: `Token ${key}` }, maxRedirects: 0, timeout: 12_000, maxContentLength: 1_000_000, signal });
+    const rows = z.object({ results: z.array(z.record(z.string(), z.unknown())) }).parse(response.data).results;
+    return { proveedor: provider, resultados: rows.flatMap((row) => {
+      const id = catalogIdentifier.safeParse(row.id).data;
+      const title = z.string().max(200).safeParse(row.name).data;
+      if (!id || !title) return [];
+      const previews = z.record(z.string(), z.unknown()).safeParse(row.previews).data ?? {};
+      return [catalogResult.parse({ proveedor: provider, id, titulo: title,
+        artista: z.string().max(200).safeParse(row.username).data ?? "",
+        duracion: z.number().nonnegative().safeParse(row.duration).data ?? 0,
+        licencia: z.string().max(500).safeParse(row.license).data ?? "Licencia indicada en Freesound",
+        origen: z.url().parse(row.url), previsualizacion: z.url().nullable().safeParse(previews["preview-hq-mp3"]).data ?? null })];
+    }) };
+  } catch {
+    signal.throwIfAborted();
+    throw new ApiError(502, "SOUND_CATALOG_UNAVAILABLE", "No se pudo consultar el catálogo de audio.");
+  }
+}
+
+export async function importSoundCatalog(studioId: string, pid: string, input: unknown, signal: AbortSignal) {
+  const project = await visualProject(studioId, pid);
+  const selection = z.object({ proveedor: catalogProvider, id: catalogIdentifier }).parse(input);
+  const provider = selection.proveedor;
+  const id = selection.id;
+  let track = fixtureSound(provider, id);
+  let bytes = waveFixture();
+  let extension = "wav";
+  if (providerMode() !== "fixture") {
+    const key = await providerKey(studioId, provider);
+    if (!key) throw new ApiError(409, "PROVIDER_KEY_REQUIRED", `Configurá la clave de ${provider} para descargar audio.`);
+    if (provider === "jamendo") {
+      const response = await axios.get("https://api.jamendo.com/v3.0/tracks/", { params: {
+        client_id: key, format: "json", id, limit: 1, audioformat: "mp31", audiodlformat: "mp32",
+      }, maxRedirects: 0, timeout: 12_000, maxContentLength: 1_000_000, signal });
+      const row = z.object({ results: z.array(z.record(z.string(), z.unknown())).min(1).max(1) }).parse(response.data).results[0];
+      if (row.audiodownload_allowed !== true) throw new ApiError(409, "SOUND_LICENSE_UNAVAILABLE", "Jamendo no permite descargar este tema.");
+      const url = z.url().parse(row.audiodownload ?? row.audio);
+      if (new URL(url).protocol !== "https:" || !/(?:^|\.)jamendo\.com$/i.test(new URL(url).hostname)) {
+        throw new ApiError(502, "SOUND_CATALOG_UNAVAILABLE", "Jamendo devolvió un enlace de audio no válido.");
+      }
+      const audio = await axios.get<ArrayBuffer>(url, { responseType: "arraybuffer", maxRedirects: 3, timeout: 25_000,
+        maxContentLength: maxSoundBytes, signal, beforeRedirect: (options) => {
+          if (!/(?:^|\.)jamendo\.com$/i.test(options.hostname ?? "")) throw new Error("Untrusted Jamendo redirect");
+        } });
+      bytes = Buffer.from(audio.data);
+      track = catalogResult.parse({ proveedor: provider, id, titulo: row.name, artista: row.artist_name,
+        duracion: row.duration, licencia: row.license_ccurl ?? "Licencia indicada en Jamendo",
+        origen: row.shareurl, previsualizacion: row.audio ?? null });
+      extension = "mp3";
+    } else {
+      const response = await axios.get(`https://freesound.org/apiv2/sounds/${encodeURIComponent(id)}/`, {
+        headers: { Authorization: `Token ${key}` }, maxRedirects: 0, timeout: 12_000, maxContentLength: 1_000_000, signal,
+      });
+      const row = z.record(z.string(), z.unknown()).parse(response.data);
+      const previews = z.record(z.string(), z.unknown()).parse(row.previews);
+      const url = z.url().parse(previews["preview-hq-mp3"]);
+      if (new URL(url).protocol !== "https:" || new URL(url).hostname !== "cdn.freesound.org") {
+        throw new ApiError(502, "SOUND_CATALOG_UNAVAILABLE", "Freesound devolvió un enlace de audio no válido.");
+      }
+      const audio = await axios.get<ArrayBuffer>(url, { responseType: "arraybuffer", maxRedirects: 0,
+        timeout: 25_000, maxContentLength: maxSoundBytes, signal });
+      bytes = Buffer.from(audio.data);
+      track = catalogResult.parse({ proveedor: provider, id, titulo: row.name, artista: row.username,
+        duracion: row.duration, licencia: row.license, origen: row.url, previsualizacion: url });
+      extension = "mp3";
+    }
+  }
+  if (!track) throw new ApiError(404, "SOUND_NOT_FOUND", "El audio ya no aparece en el catálogo.");
+  if (!bytes.length || bytes.byteLength > maxSoundBytes) throw new ApiError(413, "SOUND_TOO_LARGE", "El audio supera el tamaño permitido.");
+  const name = `${provider}-${id}.${extension}`;
+  const path = `sonido/catalogo/${name}`;
+  if (!project.files.some((file) => file.path === path)) {
+    const draft = await draftArtifact(name, bytes);
+    await attachVisualFiles(studioId, pid, "sonido/catalogo", [draft]);
+  }
+  return { archivo: path, url: projectFileUrl(pid, path), ficha: { proveedor: track.proveedor, id: track.id,
+    titulo: track.titulo, artista: track.artista, licencia: track.licencia,
+    atribucion: `${track.titulo} — ${track.artista} (${track.licencia})`, origen: track.origen, archivo: path } };
+}
+
 export async function stageVisualImage(studioId: string, bytes: Buffer, signal: AbortSignal) {
   if (!bytes.length || bytes.length > maxAttachment || !isRaster(bytes)) throw new ApiError(400, "INVALID_IMAGE", "Adjuntá una imagen PNG, JPEG, WebP o AVIF de hasta 10 MiB.");
   const image = await optimizeImage(bytes).catch(() => null);
   if (!image) throw new ApiError(400, "INVALID_IMAGE", "El archivo no contiene una imagen compatible.");
-  const draft = await draftArtifact(`${randomUUID()}.webp`, image);
   try {
-    const remoteKey = await putImage(studioId, draft.checksum, image, signal);
-    return { ...draft, remoteKey };
+    const draft = await draftImageArtifact(`${randomUUID()}.webp`, image);
+    const remote = await putImage(studioId, draft.checksum, image, signal);
+    await removeRecoveryBlob(draft.checksum);
+    return { ...draft, remoteKey: remote?.key, remoteBucket: remote?.bucket };
   } catch (error) {
     if (error instanceof StageFailure) throw new ApiError(503, error.code, error.message);
     throw error;
@@ -344,5 +518,6 @@ export async function uploadVisual(request: Request, studioId: string, pid: stri
     staged.push(await stageVisualImage(studioId, bytes, request.signal));
   }
   const paths = await attachVisualFiles(studioId, pid, folder, staged);
+  await cleanupRemoteMediaCopies(staged.filter((file) => file.remoteKey).map((file) => file.checksum));
   return { archivos: paths.map((path) => ({ ruta: path, url: projectFileUrl(pid, path), nombre: path.split("/").at(-1) })) };
 }

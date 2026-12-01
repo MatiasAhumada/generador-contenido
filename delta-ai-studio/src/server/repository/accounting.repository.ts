@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Prisma, Project } from "@/generated/prisma/client";
+import { Prisma, type Project } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/prisma";
 import { asJsonObject, type JsonObject } from "@/server/domain/json";
 import { decimalUsd, usdInput, usdMicros, voiceCost } from "@/server/domain/money";
@@ -10,6 +10,7 @@ import { requireLease, withLease } from "./job.repository";
 import { writeStudio } from "./studio.repository";
 
 type Database = Prisma.TransactionClient;
+type CostOperationMetadata = { provider: string; model: string; step: string; unit: string; characters: number };
 export const BUDGET_EXCEEDED = new ApiError(409, "BUDGET_EXCEEDED", "El coste previsto supera el presupuesto del proyecto.");
 export const NEEDS_REVIEW = new ApiError(409, "PROVIDER_UNCERTAIN", "Hay un consumo pendiente de revisión en el proyecto.");
 
@@ -78,22 +79,33 @@ export async function availableBudget(database: Database, project: Project, simu
 }
 
 export async function checkVoiceBudget(database: Database, project: Project, estimate: string | null, simulated: boolean): Promise<void> {
-  const unknown = await database.jobOperation.findFirst({
-    where: { state: "uncertain", job: { projectId: project.id } }, select: { key: true },
+  const unknown = await database.job.findFirst({
+    where: { projectId: project.id, OR: [{ state: "review" }, { operations: { some: { state: "uncertain" } } }] }, select: { id: true },
   });
   if (unknown) throw NEEDS_REVIEW;
   const left = await availableBudget(database, project, simulated);
   if (left != null && (!estimate || left < usdMicros(estimate))) throw BUDGET_EXCEEDED;
 }
 
-export async function reserveOperation(claim: JobClaim, key: string, rate: string, characters: number, simulated: boolean) {
-  return reserveCostOperation(claim, key, voiceCost(rate, characters), simulated);
+export async function reserveOperation(claim: JobClaim, key: string, rate: string, characters: number, simulated: boolean, model: string) {
+  return reserveCostOperation(claim, key, voiceCost(rate, characters), simulated,
+    { provider: "cartesia", model, step: "voz", unit: key, characters });
 }
 
-export async function reserveCostOperation(claim: JobClaim, key: string, amount: string, simulated: boolean) {
+export async function reserveCostOperation(claim: JobClaim, key: string, amount: string, simulated: boolean, metadata: CostOperationMetadata) {
   return withLease(claim, async (database, job) => {
     const existing = await database.jobOperation.findUnique({ where: { jobId_key: { jobId: job.id, key } } });
-    if (existing?.state === "completed" && existing.receipt) return { receipt: asJsonObject(existing.receipt), amount: existing.amountUsd.toFixed(8) };
+    if (existing?.state === "completed") {
+      if (existing.receipt) return { receipt: asJsonObject(existing.receipt), amount: existing.amountUsd.toFixed(8) };
+      throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "El proveedor confirmó el consumo, pero no hay un resultado guardado para reutilizar.");
+    }
+    if (existing?.state === "rejected") {
+      await database.jobOperation.update({ where: { jobId_key: { jobId: job.id, key } }, data: {
+        state: "inFlight", attempt: job.attempt, amountUsd: amount, provider: metadata.provider, model: metadata.model,
+        step: metadata.step, unit: metadata.unit, characters: metadata.characters, simulated, receipt: Prisma.DbNull, resolvedAt: null,
+      } });
+      return { receipt: null, amount };
+    }
     if (existing) throw new StageFailure("PROVIDER_UNCERTAIN", "Hay una síntesis pendiente de revisión.");
     if (!job.projectId) throw new StageFailure("PROJECT_NOT_FOUND", "El consumo necesita un proyecto activo.");
     const project = await database.project.findUniqueOrThrow({ where: { id: job.projectId } });
@@ -102,7 +114,9 @@ export async function reserveCostOperation(claim: JobClaim, key: string, amount:
       throw new StageFailure("BUDGET_EXCEEDED", BUDGET_EXCEEDED.message);
     }
     await database.jobOperation.create({
-      data: { jobId: job.id, key, state: "inFlight", attempt: job.attempt, amountUsd: amount },
+      data: { jobId: job.id, key, state: "inFlight", attempt: job.attempt, amountUsd: amount,
+        provider: metadata.provider, model: metadata.model, step: metadata.step, unit: metadata.unit,
+        characters: metadata.characters, simulated },
     });
     return { receipt: null, amount };
   });
@@ -111,7 +125,16 @@ export async function reserveCostOperation(claim: JobClaim, key: string, amount:
 export async function finishOperation(
   claim: JobClaim, key: string, model: string, characters: number, simulated: boolean, receipt: JsonObject,
 ): Promise<void> {
-  return finishCostOperation(claim, key, { model, characters, simulated, receipt, provider: "cartesia", step: "voz" });
+  return finishCostOperation(claim, key, { model, characters, simulated, receipt, provider: "cartesia", step: "voz", unit: key });
+}
+
+export async function recordOperationReceipt(claim: JobClaim, key: string, receipt: JsonObject): Promise<void> {
+  await withLease(claim, async (database, job) => {
+    const updated = await database.jobOperation.updateMany({
+      where: { jobId: job.id, key, attempt: job.attempt, state: "inFlight" }, data: { receipt },
+    });
+    if (!updated.count) throw new StageFailure("PROVIDER_UNCERTAIN", "No se pudo vincular el resultado a la operación reservada.");
+  });
 }
 
 export async function finishCostOperation(claim: JobClaim, key: string, output: {
@@ -126,7 +149,9 @@ export async function finishCostOperation(claim: JobClaim, key: string, output: 
       throw new StageFailure("PROVIDER_UNCERTAIN", "No se pudo verificar la reserva de la síntesis.");
     }
     await database.jobOperation.update({ where: { jobId_key: { jobId: job.id, key } },
-      data: { state: "completed", receipt: output.receipt, resolvedAt: new Date(), amountUsd: output.amount } });
+      data: { state: "completed", receipt: output.receipt, resolvedAt: new Date(), amountUsd: output.amount,
+        provider: output.provider, model: output.model, step: output.step, unit: output.unit ?? key,
+        characters: output.characters, simulated: output.simulated } });
     await database.costEvent.create({ data: {
       studioId: job.studioId, projectId: job.projectId, projectKey: job.projectKey,
       operationKey: `${job.id}:${key}`, characters: output.characters, amountUsd: output.amount ?? operation.amountUsd,
@@ -138,7 +163,24 @@ export async function finishCostOperation(claim: JobClaim, key: string, output: 
 export async function completedReceipt(projectId: string, key: string) {
   const previous = await getPrisma().jobOperation.findFirst({ where: { key, state: "completed", job: { projectId } },
     select: { receipt: true }, orderBy: { createdAt: "desc" } });
-  return previous?.receipt;
+  if (!previous) return null;
+  if (!previous.receipt) throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "El proveedor confirmó el consumo, pero no hay un resultado guardado para reutilizar.");
+  return previous.receipt;
+}
+
+export async function jobReceipt(jobId: string, key: string) {
+  const operation = await getPrisma().jobOperation.findUnique({
+    where: { jobId_key: { jobId, key } }, select: { state: true, receipt: true },
+  });
+  if (!operation) return null;
+  if (operation.state === "completed") {
+    if (operation.receipt) return operation.receipt;
+    throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "El proveedor confirmó el consumo, pero no hay un resultado guardado para reutilizar.");
+  }
+  if (operation.state === "uncertain" || operation.state === "inFlight") {
+    throw new StageFailure("PROVIDER_UNCERTAIN", "Hay una síntesis pendiente de revisión.");
+  }
+  return null;
 }
 
 export async function rejectOperation(claim: JobClaim, key: string): Promise<void> {

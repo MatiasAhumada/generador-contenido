@@ -28,6 +28,7 @@ export function workerConfig() {
 const providerConfiguration = z.record(z.string(), z.object({
   codexHome: z.string().refine(isAbsolute).optional(), cartesiaKey: z.string().min(1).optional(),
   openRouterKey: z.string().min(1).optional(),
+  jamendoClientId: z.string().min(1).optional(), freesoundApiKey: z.string().min(1).optional(),
 }));
 
 export function configuredProviders(): z.output<typeof providerConfiguration> {

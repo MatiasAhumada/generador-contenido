@@ -12,6 +12,7 @@ import { pipelineSignatures } from "@/server/domain/pipeline";
 import { signedProjectSteps } from "@/server/domain/project-view";
 import { decimalUsd, usdMicros, voiceCost } from "@/server/domain/money";
 import { imageOptions } from "@/server/domain/visual";
+import { MOODBOARD_AXES, moodboardAxis } from "@/server/domain/moodboard";
 import { ApiError } from "@/server/errors/api-error";
 import { notFound } from "@/server/http/route";
 import { briefOptions, calculateBrief, ingest, selectModel, voiceOptions } from "@/server/pipeline/text";
@@ -208,7 +209,7 @@ async function planDetails(database: Database, studioId: string, project: Projec
     const suggested = Math.max(1, Math.ceil(brief.duracion_objetivo_s / 8));
     const requested = command.opciones.units?.length ?? stored?.length ?? suggested;
     let images = requested;
-    if (command.tipo === "moodboard") images = z.array(z.string()).safeParse(command.opciones.visual?.peticiones).data?.length ?? 3;
+    if (command.tipo === "moodboard") images = z.array(moodboardAxis).safeParse(command.opciones.visual?.ejes).data?.length ?? MOODBOARD_AXES.length;
     imageEstimate = voiceCost(imageRate, images);
   }
 
