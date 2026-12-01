@@ -1,0 +1,20 @@
+[Unit]
+Description=Delta Labs Video Studio HTTP
+After=network.target
+
+[Service]
+Type=simple
+User=delta-studio
+Group=delta-studio
+WorkingDirectory=/opt/delta-ai-studio/current/delta-ai-studio
+EnvironmentFile=/etc/delta-ai-studio/studio.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/env pnpm start --port 3100
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=40
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
