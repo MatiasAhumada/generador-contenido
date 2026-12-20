@@ -1,3 +1,4 @@
+import { fixtureProposal } from "@/server/pipeline/automatic-short";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { automaticShortResponse, cartoonDirection } from "@/schemas/automatic-short.schema";
@@ -82,7 +83,7 @@ test("errores no reparables indican escena, ruta y regla sin contenido",()=>{
 test("la etapa real de Guion usa el normalizador con proveedor controlado y guarda guion intacto",async()=>{
  const source=detailScene();source.direccion.escenas[0].elenco[0].personaje="p1";const previous=process.env.STUDIO_MEDIA_ROOT;process.env.STUDIO_MEDIA_ROOT=await mkdtemp(join(tmpdir(),"delta-direction-test-"));
  const context={project:{config:{shorts:{duration:30}},steps:[{key:"ingesta",params:{texto:"Una historia ficticia de un ascensor"}}]},claim:{studioId:"test"},payload:{providerMode:"live",adjustment:{model:"test",effort:"medium"}},signal:new AbortController().signal} as unknown as StageContext;
- let calls=0;try{const result=await makeAutomaticScript(context,async()=>{calls++;return source;});assert.equal(calls,1);assert.equal(cartoonDirection.parse(result.outputs.direccion_automatica).escenas[0].elenco[0].personaje,"P001");assert.deepEqual(result.outputs.short_plan,source.guion);assert.ok(result.files.some(file=>file.name==="guion.json"));}finally{if(previous===undefined)delete process.env.STUDIO_MEDIA_ROOT;else process.env.STUDIO_MEDIA_ROOT=previous;}
+ let calls=0;try{const result=await makeAutomaticScript(context,async()=>{calls++;return fixtureProposal(source);});assert.equal(calls,1);assert.equal(cartoonDirection.parse(result.outputs.direccion_automatica).escenas[0].elenco[0].personaje,"P001");assert.deepEqual(result.outputs.short_plan,source.guion);assert.ok(result.files.some(file=>file.name==="guion.json"));}finally{if(previous===undefined)delete process.env.STUDIO_MEDIA_ROOT;else process.env.STUDIO_MEDIA_ROOT=previous;}
 });
 
 test("S001 con ID canónico no declarado falla sin inferir otro actor por posición",()=>{
@@ -116,7 +117,7 @@ test("la etapa de Guion conserva versiones al rechazar referencia inexistente co
  const source=fixtureAutomaticStory(idea);source.direccion.escenas[0].elenco[0].personaje="P008";let calls=0;
  const project={config:{shorts:{duration:30}},steps:[{key:"ingesta",params:{texto:"Historia ficticia"}},{key:"guion",outputs:{previous:"intacto"}}]};
  const before=structuredClone(project);const context={project,claim:{studioId:"test"},payload:{providerMode:"live",adjustment:{model:"test",effort:"medium"}},signal:new AbortController().signal} as unknown as StageContext;
- await assert.rejects(makeAutomaticScript(context,async()=>{calls++;return source;}),{code:"SHORT_DIRECTION_INVALID"});assert.equal(calls,1);assert.deepEqual(project,before);
+ await assert.rejects(makeAutomaticScript(context,async()=>{calls++;return fixtureProposal(source);}),{code:"SHORT_DIRECTION_INVALID"});assert.equal(calls,1);assert.deepEqual(project,before);
 });
 
 test("la forma abreviada de ID no gana si también nombra inequívocamente a otro actor",()=>{

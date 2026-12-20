@@ -1,3 +1,5 @@
+import { productionProposal } from "@/schemas/production-plan.schema";
+import { fixtureProposal } from "@/server/pipeline/automatic-short";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {mkdtemp,rm} from "node:fs/promises";import {join} from "node:path";import {tmpdir} from "node:os";
@@ -21,7 +23,7 @@ test("el JSON Schema del proveedor exige las mismas claves, incluida metadata nu
 test("paso Guion real con director controlado conserva historia y metadata sin llamar proveedores",async()=>{
  const old=process.env.STUDIO_MEDIA_ROOT;const root=await mkdtemp(join(tmpdir(),"delta-qr-contract-"));process.env.STUDIO_MEDIA_ROOT=root;let calls=0;
  try{const payload={...story(),voz_principal:{genero:"varon" as const}};const context={claim:{studioId:"fixture"},payload:{providerMode:"live",adjustment:{model:"gpt-6-sol",effort:"medium"}},project:{config:{shorts:{duration:30}},steps:[{key:"ingesta",params:{texto:"Una ficción en el kiosco con un QR"}}]},signal:new AbortController().signal} as unknown as StageContext;
- const result=await makeAutomaticScript(context,async(_studio,_choice,_prompt,_signal,_research,schema)=>{calls++;assert.deepEqual(schema,shortPlanResponseSchema(automaticShortProviderResponse));return payload;});assert.equal(calls,1);assert.deepEqual(result.outputs.short_plan,payload.guion);assert.deepEqual(result.outputs.voz_principal,payload.voz_principal);assert.deepEqual(result.outputs.direccion_automatica,payload.direccion);assert.equal(result.files.length,2);
+ const result=await makeAutomaticScript(context,async(_studio,_choice,_prompt,_signal,_research,schema)=>{calls++;assert.deepEqual(schema,shortPlanResponseSchema(productionProposal));return fixtureProposal(payload);});assert.equal(calls,1);assert.deepEqual(result.outputs.short_plan,payload.guion);assert.deepEqual(result.outputs.voz_principal,payload.voz_principal);assert.deepEqual(result.outputs.direccion_automatica,payload.direccion);assert.equal(result.files.length,2);
  }finally{if(old===undefined)delete process.env.STUDIO_MEDIA_ROOT;else process.env.STUDIO_MEDIA_ROOT=old;assert.ok(root.startsWith(join(tmpdir(),"delta-qr-contract-")));await rm(root,{recursive:true,force:true});}
 });
 test("diagnóstico guarda claves conocidas pero oculta nombres arbitrarios",()=>{const failure=automaticShortResponse.omit({voz_principal:true}).safeParse({...story(),voz_principal:null,"secret-token-example":true});assert.equal(failure.success,false);if(failure.success)return;const diagnostic=JSON.stringify(jobDiagnostic(failure.error,"00000000-0000-4000-8000-000000000000","guion","run"));assert.ok(diagnostic.includes('"keys":["voz_principal","field"]'));assert.ok(!diagnostic.includes("secret-token-example"));});

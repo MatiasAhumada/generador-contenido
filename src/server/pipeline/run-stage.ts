@@ -1,3 +1,4 @@
+import { readProduction } from "@/server/domain/production-plan";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizeShortMetadata } from "./short-metadata";
 import { castOf, assertCurrentCastDirection } from "./cast";
@@ -243,6 +244,9 @@ async function designVoice(context: Context): Promise<StageResult> {
 }
 export async function runStage(context: Context, step: VerticalStep): Promise<StageResult> {
   context.signal.throwIfAborted();
+  if (automaticShort(context.project.config) && ["voz", "revision_audio", "assets", "callouts", "render"].includes(step)) {
+    readProduction(stepOutputs(context.project, "guion"));
+  }
   if (context.job.kind === "cast-frame") return previewCastFrame(context);
   if (!automaticShort(context.project.config) && ((["voz", "revision_audio", "assets", "callouts", "render"] as string[]).includes(step) || context.job.kind === "rewrite")) normalizeShortMetadata(context);
   if (step === "voz" && !automaticShort(context.project.config) && !["preview", "voice-design"].includes(context.job.kind) && castOf(context).length) await resolveHybridDirection(context);
