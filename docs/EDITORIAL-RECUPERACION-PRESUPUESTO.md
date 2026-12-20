@@ -1,0 +1,13 @@
+# Recuperación y presupuesto (2026-12-08)
+
+Tarjeta real inspeccionada sin relanzar: `barberia_10_30_prueba_de_comic_editorial_en_una_barberia_de_barrio_dos_clientes_diferentes_recla`. Intento `9d725859-3781-48ee-94fd-fdd551273838`, estado enviando, estimación 0.01800000 USD, costo real null. No hay ProjectArtifact editorial vinculado. El código que lo lanzó no registraba etapa, respuesta ni excepción. No se puede confirmar retrospectivamente proveedor vs decodificación vs almacenamiento ni atribuirle una causa específica. No se reenviará.
+
+Nuevos intentos conservan etapa sanitizada (proveedor, resguardo local, decodificación, R2, vinculación DB), y estado fallido confirmado o incierto. Se guarda el blob original y su huella antes de decodificar/R2, permitiendo recuperación local sin facturar. Intentos históricos sin resguardo permanecen inciertos, con su reserva conservada. En detalle: Recuperar sin reenviar. Si no hay blob, informa NO_LOCAL_RESULT. No hay reconciliación remota sin ID recuperable; no se inventa resultado ni costo real.
+
+Presupuesto: USD 1 acumulado en reservas de worker y fotogramas editoriales, lock por proyecto compartido; todas las monedas son USD y se suman como enteros. JobOperation conserva reservas inciertas; CostEvent vinculado no se duplica. El historial editorial se deduplica por ID; se incluyen costos legacy. Precios desconocidos siguen bloqueados. Se eliminó el subtope editorial 0.05. No se configura una recarga ni un objetivo de gasto.
+
+Guion: prompt normal exige historia completa conversada, identidad de hablante en dirección separada del texto, inicio/conflicto/reacción/cierre causal y actuación durante silencios. Fixture de barbería usa conversación completa. Queda pendiente verificar una respuesta real de Codex y audio de 30 s: el ajuste de audio actual todavía puede ampliar duración ante narración extrema; no se implementó un segundo pase automático del diálogo basado en audio medido. No afirmar que esa parte ya cumple exactamente 30 s.
+
+Verificado: typecheck; 4 pruebas focalizadas de cotización, estados y presupuesto incluyendo USD 1 exacto, exceso y evento/operación/historial duplicados con DB simulada. UI aislada /shorts: acceso sintético, detalle de tarjeta previa, fotograma guardado y presupuesto visible. No se probaron transporte fallido real, concurrencia PostgreSQL ni recuperación de un blob roto mediante UI. No se generó imagen, voz, clip o MP4 nuevo. Ninguna tarjeta real modificada.
+
+Pendientes: completar pruebas de transporte y concurrencia, prueba integrada del audio/diálogo para duración exacta, confirmar el estado del proceso de producción :3000 (la UI verificada fue :3139). El envío de clips editoriales sigue deshabilitado como en el ensayo anterior.

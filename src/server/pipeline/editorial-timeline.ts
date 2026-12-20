@@ -1,0 +1,26 @@
+import { z } from "zod";
+import { editedEditorialDirection } from "./editorial-direction-edits";
+import type { ProjectDetails } from "@/server/repository/project.repository";
+import { sourceAudio, visualHash } from "./visual-plan";
+import { stepParams, stepOutputs } from "./context";
+import { StageFailure } from "@/server/errors/job-errors";
+export const sceneFrame=z.object({id:z.string(),scene:z.string(),visual:z.string(),estado:z.enum(["enviando","incierto","revision","aprobado","rechazado","fallido"]),checksum:z.string().optional(),path:z.string().optional(),layout:z.enum(["single","collage","uncertain"]).optional(),captions:z.boolean().optional(),estimado:z.string(),real:z.string().nullable(),simulado:z.boolean()});
+export function assertSingleFrame(frame:z.output<typeof sceneFrame>,visual:string) {
+ if(frame.estado!=="aprobado"||frame.visual!==visual||frame.layout!=="single"||frame.captions!==false||!frame.checksum||!frame.path)throw new StageFailure("EDITORIAL_SCENE_FRAME_REQUIRED",`${frame.scene}: revisá y aprobá una imagen vigente de un solo plano, sin collage ni subtítulos incrustados.`);
+}
+export async function editorialTimeline(project:ProjectDetails){
+ const audio=await sourceAudio(project);const direction=editedEditorialDirection(stepOutputs(project,"guion").direccion_automatica,stepParams(project,"guion").direccion_escenas);
+ if(!audio.bloques.length||audio.duracion<=0||audio.duracion>60)throw new StageFailure("EDITORIAL_DURATION","Falta voz guardada con tiempos válidos de hasta 60 s.");
+ const scenes=audio.bloques.map((block,index)=>{
+  const planned=direction.escenas.find(s=>s.id===block.id.replace(/^B/,"S"));
+  const start=index===0?0:block.t_in;const end=index+1===audio.bloques.length?audio.duracion:audio.bloques[index+1].t_in;
+  if(!planned||start==null||end==null||end<=start)throw new StageFailure("EDITORIAL_TIMING_REQUIRED",`${block.id}: falta dirección o tiempo real del parlamento.`);
+  const marks=audio.palabras.filter(w=>w.s>=start&&w.s<end);
+  const characters=direction.personajes.filter(p=>planned.elenco.some(actor=>actor.personaje===p.id));
+  const visual=visualHash({version:2,planned,characters});
+  return {id:planned.id,bloque:block.id,t_in:start,t_out:end,texto:block.texto,planned,characters,visual,marks,
+   cues:{action_start:Math.max(0,((marks[0]?.s??start)-start)/(end-start)*5),action_end:Math.min(5,((marks.at(-1)?.e??end)-start)/(end-start)*5)}};
+ });
+ for(let i=1;i<scenes.length;i++)if(Math.abs(scenes[i].t_in-scenes[i-1].t_out)>.002)throw new StageFailure("EDITORIAL_TIMING_REQUIRED","La voz contiene un hueco o solapamiento no resuelto.");
+ return {audio,direction,scenes,marksOrigin:audio.estimadas===false?"provider":audio.estimadas===true?"estimated":"unknown",signature:visualHash({version:2,duration:audio.duracion,scenes:scenes.map(s=>({id:s.id,block:s.bloque,start:s.t_in,end:s.t_out,marks:s.marks,visual:s.visual}))})};
+}
