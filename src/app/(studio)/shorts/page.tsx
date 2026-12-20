@@ -4,7 +4,7 @@ import { shortsForStudio } from "@/server/services/short.service";
 import { providerMode } from "@/server/config/worker";
 import { slugSchema } from "@/server/domain/project-input";
 
-export const metadata = { title: "Short Studio" };
+export const metadata = { title: "Shorts" };
 
 export default async function ShortsPage({ searchParams }: PageProps<"/shorts">) {
   const query = await searchParams;

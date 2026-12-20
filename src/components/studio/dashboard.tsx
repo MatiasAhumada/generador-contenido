@@ -38,7 +38,7 @@ export function Dashboard({ projects, active }: { projects: StudioProject[]; act
 
   return <div className="flex min-w-0 flex-col gap-8">
     <header className="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
-      <div className="flex flex-col gap-3"><p className="text-xs font-semibold tracking-[.12em] text-muted-foreground">VIDEO STUDIO</p><h1 className="text-[32px] font-semibold leading-tight tracking-[-.02em] sm:text-[40px]">Proyectos</h1><p className="max-w-lg text-sm leading-relaxed text-muted-foreground">Tus historias, en un solo lugar. Elegí una para continuar o empezá un proyecto nuevo.</p></div>
+      <div className="flex flex-col gap-3"><p className="text-xs font-semibold tracking-[.12em] text-muted-foreground">BIBLIOTECA</p><h1 className="text-[32px] font-semibold leading-tight tracking-[-.02em] sm:text-[40px]">Proyectos</h1><p className="max-w-lg text-sm leading-relaxed text-muted-foreground">Tus historias, en un solo lugar. Elegí una para continuar o empezá un proyecto nuevo.</p></div>
       <NewProject />
     </header>
     {active.length > 0 && <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border bg-card p-4">

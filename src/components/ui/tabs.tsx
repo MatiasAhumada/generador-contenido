@@ -14,5 +14,5 @@ export function TabsTrigger({ className, ...props }: Primitive.TabsTriggerProps)
 }
 
 export function TabsContent({ className, ...props }: Primitive.TabsContentProps) {
-  return <Primitive.Content data-slot="tabs-content" className={cn("min-w-0 outline-none", className)} {...props} />;
+  return <Primitive.Content data-slot="tabs-content" className={cn("min-w-0 rounded-md focus-visible:outline-ring", className)} {...props} />;
 }

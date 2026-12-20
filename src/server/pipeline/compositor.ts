@@ -1,3 +1,4 @@
+import { STUDIO_NAME } from "@/constants/brand.constant";
 import type { Composition, graphicsOptions } from "@/server/domain/visual";
 
 const replacements: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -22,7 +23,7 @@ h1{font-size:8vmin;line-height:1.12;margin:4vmin 0 2vmin}p{font-size:4vmin;line-
 export function closingHtml(logo: Buffer) {
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <style>body{background:#19132a;margin:0;text-align:center;color:#f9f9ff;font:bold 7vmin Verdana,Arial,sans-serif}img{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);width:25vmin;height:25vmin;object-fit:contain}p{position:absolute;top:62%;width:100%;margin:0;transform:translateY(-50%)}</style>
-<img alt="" src="data:image/png;base64,${logo.toString("base64")}"/><p>Delta Labs</p>`;
+<img alt="" src="data:image/png;base64,${logo.toString("base64")}"/><p>${STUDIO_NAME}</p>`;
 }
 
 export function layerSvg(scene: Composition, graphics: Graphics, card: boolean) {

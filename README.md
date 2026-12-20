@@ -1,4 +1,4 @@
-# Delta AI Studio
+# Delta Studio
 
 Estudio privado de video en Next.js con PostgreSQL, Prisma y un worker
 TypeScript. El acceso está en `/login` y la pantalla principal en `/shorts`.

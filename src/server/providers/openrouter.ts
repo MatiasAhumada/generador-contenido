@@ -1,3 +1,4 @@
+import { STUDIO_NAME } from "@/constants/brand.constant";
 import axios from "axios";
 import { z } from "zod";
 import { providerKey } from "@/server/services/provider.service";
@@ -24,7 +25,7 @@ export async function generateImage(input: { studio: string; prompt: string; asp
     ...(input.provider && { provider: { only: [input.provider] } }),
     input_references: input.references.map((image) => ({ type: "image_url", image_url: { url: `data:image/webp;base64,${image.toString("base64")}` } })),
   }, {
-    headers: { Authorization: `Bearer ${key}`, "X-Title": "Delta Labs Video Studio" },
+    headers: { Authorization: `Bearer ${key}`, "X-Title": STUDIO_NAME },
     signal: AbortSignal.any([input.signal, AbortSignal.timeout(240_000)]), maxRedirects: 0,
     maxContentLength: IMAGE_LIMIT, maxBodyLength: IMAGE_LIMIT, validateStatus: () => true,
   });

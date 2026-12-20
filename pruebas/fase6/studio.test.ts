@@ -88,7 +88,7 @@ test("portal, edición, carga, cancelación y exportación desde el navegador", 
     await Promise.all([waitForPath("/studio"), button(page, "Entrar al estudio").click()]);
     await textVisible(page, "Tus historias, en un solo lugar.");
     assert.equal(await page.$('aside[aria-label="Barra del estudio"]'), null);
-    await button(page, "Delta Labs Video Studio", "link").click();
+    await button(page, "Delta Studio", "link").click();
     await waitForPath("/shorts");
     await page.locator("#connect-cartesia").click();
     await page.waitForSelector('[role="dialog"]', { visible: true });

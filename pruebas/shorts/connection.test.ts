@@ -38,6 +38,7 @@ test("Codex UI: acceso por código, cancelación, modelos de la cuenta y cierre 
     assert.equal((await connection.read()).conectado, false);
     const calls = (await readFile(join(directory, "rpc-calls.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { method: string; params: Record<string, unknown> });
     assert.equal(calls[0].method, "initialize");
+    assert.deepEqual(calls[0].params.clientInfo, { name: "delta_ai_studio", title: "Delta Studio", version: "0.1.0" });
     assert.equal(calls[1].method, "initialized");
     assert.ok(calls.some((call) => call.method === "account/login/start" && call.params.type === "chatgptDeviceCode"));
     assert.ok(!calls.some((call) => call.method.startsWith("thread/") || call.method.startsWith("turn/")));

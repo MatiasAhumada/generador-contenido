@@ -1,3 +1,4 @@
+import { STUDIO_NAME } from "@/constants/brand.constant";
 import axios from "axios";
 import { z } from "zod";
 import { providerKey } from "@/server/services/provider.service";
@@ -71,7 +72,7 @@ export async function currentVideoCapabilities(studio: string, signal: AbortSign
 async function headers(studio: string) {
   const key = await providerKey(studio, "openrouter");
   if (!key) throw new StageFailure("OPENROUTER_CONFIG", "Falta la conexión de OpenRouter.");
-  return { Authorization: `Bearer ${key}`, "X-Title": "Delta Labs Short Studio" };
+  return { Authorization: `Bearer ${key}`, "X-Title": STUDIO_NAME };
 }
 
 export async function currentVideoQuote(studio: string, signal: AbortSignal, resolution:ClipResolution="720p"): Promise<VideoQuote | null> {

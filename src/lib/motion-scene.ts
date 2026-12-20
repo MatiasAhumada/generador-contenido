@@ -1,3 +1,4 @@
+import { STUDIO_NAME } from "@/constants/brand.constant";
 import type { MotionScene, MotionPlan } from "@/schemas/motion.schema";
 
 export interface MotionKeyframe { t: number; x: number; y: number; scale: number; rotation: number; opacity: number }
@@ -87,7 +88,7 @@ export function motionSvg(scene: MotionScene, environment: MotionPlan["entorno"]
   const rewind = scene.accion === "rebobinado" ? `<path d="M105 665l-22 16 22 16ZM130 665l-22 16 22 16Z" fill="#541bce"/>${text("VOLVAMOS", 151, 688, 21, "#541bce")}` : "";
   const gesture = '<path d="M292 510Q293 458 245 443L230 431" fill="none" stroke="#d99b72" stroke-width="19" stroke-linecap="round"/>';
   let plate = group("fondo", background) + group("personaje", actor) + group("gesto", gesture) + group("objeto", prop, 329, 536) + group("mano", hand, 400, 554) + '<rect x="25" y="599" width="490" height="35" rx="9" fill="#bd9671"/>' + group("dedo", finger, 425, 465);
-  let overlays = group("estado", counter, 398, 398) + group("tarjeta", card, 270, 130) + rewind + text(scene.titulo, 50, 740, 25, "#211830", 26) + text("Delta Labs", 50, 920, 12, "#76654e");
+  let overlays = group("estado", counter, 398, 398) + group("tarjeta", card, 270, 130) + rewind + text(scene.titulo, 50, 740, 25, "#211830", 26) + text(STUDIO_NAME, 50, 920, 12, "#76654e");
   if (part === "overlay") plate = "";
   if (part === "plate") { overlays = ""; plate = plate.replace(/<text[\s\S]*?<\/text>/g, ""); }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 540 960">${plate}${overlays}</svg>`;

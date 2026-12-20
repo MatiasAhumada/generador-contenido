@@ -98,7 +98,7 @@ export async function createProject(studioId: string, raw: unknown, style?: stri
     if (request.cta) guion.cta = request.cta;
     if (request.perfil) {
       guion.perfil = request.perfil;
-      brief.instrucciones ??= "Delta Labs habla en español rioplatense, con ejemplos concretos, frases claras y un cierre que invite a seguir conversando.";
+      brief.instrucciones ??= "Hablá en español rioplatense, con ejemplos concretos, frases claras y un cierre que invite a seguir conversando.";
       parameters.render = { cierre_delta: true };
       if (!parameters.assets.min_s && !parameters.assets.max_s) {
         parameters.assets.min_s = 2.5;

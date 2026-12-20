@@ -85,7 +85,7 @@ function expandDependencies(selected: VerticalStep[]): Set<string> {
   return desired;
 }
 function calculatePlan(project: ProjectDetails, command: Command) {
-  if (asJsonObject(project.config).short_rehearsal) throw new ApiError(409, "REHEARSAL_READ_ONLY", "Esta copia es un ensayo con materiales guardados. Reproducila desde Short Studio; no admite generación ni exportación.");
+  if (asJsonObject(project.config).short_rehearsal) throw new ApiError(409, "REHEARSAL_READ_ONLY", "Esta copia es un ensayo con materiales guardados. Reproducila desde Shorts; no admite generación ni exportación.");
   const signed = signedProjectSteps(project.steps);
   const changed = new Map<string, { json: JsonObject; exact: string | null; stepId: string }>();
   const kind = command.tipo;

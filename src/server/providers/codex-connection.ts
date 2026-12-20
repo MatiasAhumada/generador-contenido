@@ -1,3 +1,4 @@
+import { STUDIO_NAME } from "@/constants/brand.constant";
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { z } from "zod";
@@ -88,7 +89,7 @@ export class CodexConnection {
   }
 
   async initialize() {
-    await this.request("initialize", { clientInfo: { name: "delta_ai_studio", title: "Delta Labs Short Studio", version: "0.1.0" }, capabilities: {} });
+    await this.request("initialize", { clientInfo: { name: "delta_ai_studio", title: STUDIO_NAME, version: "0.1.0" }, capabilities: {} });
     this.child.stdin.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
   }
 
