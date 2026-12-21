@@ -8,6 +8,8 @@
     "node": "^22.12.0"
   },
   "scripts": {
+    "codex:benchmark": "node --import tsx src/server/cli/codex-benchmark.ts",
+    "test:codex": "node --import tsx --test pruebas/shorts/codex-benchmark.test.ts pruebas/shorts/connection.test.ts pruebas/shorts/production-plan.test.ts",
     "dev": "node --import tsx src/server/worker/dev.ts",
     "dev:web": "next dev --webpack --hostname 127.0.0.1",
     "dev:worker": "node --import tsx src/server/worker/main.ts",

@@ -144,7 +144,28 @@ function finalMessage(stdout: string): unknown {
   }
 }
 
-export async function codexJson(studioId: string, input: { model: string; effort: string }, prompt: string, signal: AbortSignal, research: boolean | "optional" = false, responseSchema?: object, image?: Buffer): Promise<unknown> {
+const completedTurn = z.object({
+  type: z.literal("turn.completed"),
+  usage: z.object({ input_tokens: z.int().nonnegative(), output_tokens: z.int().nonnegative() }),
+});
+
+export function codexTokens(stdout: string): number | null {
+  let tokens = 0;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const event: unknown = JSON.parse(line);
+      if (!z.object({ type: z.literal("turn.completed") }).safeParse(event).success) continue;
+      const { usage } = completedTurn.parse(event);
+      tokens += usage.input_tokens + usage.output_tokens;
+    } catch {
+      return null;
+    }
+  }
+  return tokens || null;
+}
+
+export async function codexJson(studioId: string, input: { model: string; effort: string; reportTokens?: (tokens: number | null) => void }, prompt: string, signal: AbortSignal, research: boolean | "optional" = false, responseSchema?: object, image?: Buffer): Promise<unknown> {
   const home = await privateCodexHome(studioId);
   if (!home || !await codexSession(studioId, signal)) {
     throw new StageFailure("CODEX_LOGIN_REQUIRED", "El estudio necesita una sesión de ChatGPT para Codex.");
@@ -168,6 +189,7 @@ export async function codexJson(studioId: string, input: { model: string; effort
       throw error;
     });
     if (result.code !== 0) throw codexFailure(result.stdout, result.stderr, result.code);
+    input.reportTokens?.(codexTokens(result.stdout));
     if (research === true && !result.stdout.split(/\r?\n/).some((line) => {
       try { return searchItem.safeParse(JSON.parse(line)).success; } catch { return false; }
     })) throw new StageFailure("RESEARCH_REQUIRED", "Codex no confirmó una búsqueda web. Reintentá la investigación del short.");
