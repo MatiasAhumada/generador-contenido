@@ -1,27 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { selectShortVoice } from "@/server/services/short.service";
+import { selectAutomaticVoice } from "@/server/services/short.service";
+import { voiceOptions } from "@/server/pipeline/text";
+import { shortRequestSchema } from "@/schemas/short.schema";
 
-const catalog = [
-  { id: "micaela-catalog-id", nombre: "Micaela", idioma: "es", nativa: true },
-  { id: "felipe-catalog-id", nombre: "Felipe", idioma: "es", nativa: true },
-  { id: "clone-catalog-id", nombre: "Mi clon", idioma: "", nativa: false },
-];
-
-test("Micaela es la voz automática de shorts nuevos, sin depender de la idea", () => {
-  const first = selectShortVoice(catalog);
-  const second = selectShortVoice([...catalog].reverse(), { modo: "automatica" });
-  assert.deepEqual(first, { voz_id: catalog[0].id, voz_nombre: "Micaela", modo: "automatica" });
-  assert.deepEqual(second, first);
-});
-
-test("la elección manual y la ausencia de Micaela son explícitas", () => {
-  assert.deepEqual(selectShortVoice(catalog, { modo: "manual", id: catalog[1].id }),
-    { voz_id: catalog[1].id, voz_nombre: "Felipe", modo: "manual" });
-  assert.deepEqual(selectShortVoice(catalog, { modo: "manual", id: catalog[2].id }),
-    { voz_id: catalog[2].id, voz_nombre: "Mi clon", modo: "manual" });
-  assert.throws(() => selectShortVoice(catalog.slice(1)), (error: unknown) =>
-    Boolean(error && typeof error === "object" && "code" in error && error.code === "CARTESIA_MICAELA_UNAVAILABLE"));
-  assert.throws(() => selectShortVoice(catalog, { modo: "manual", id: "voz-ausente" }), (error: unknown) =>
-    Boolean(error && typeof error === "object" && "code" in error && error.code === "CARTESIA_VOICE_UNAVAILABLE"));
+test("nuevas voces de OpenRouter y lectura histórica sin sustitución", async () => {
+  process.env.STUDIO_PROVIDER_MODE = "fixture";
+  assert.equal(voiceOptions.parse({}).proveedor, "openrouter");
+  assert.equal(voiceOptions.parse({ modelo: "sonic-3.5" }).proveedor, "cartesia");
+  assert.equal(voiceOptions.parse({ proveedor: "cartesia" }).proveedor, "cartesia");
+  assert.equal((await selectAutomaticVoice()).voz_openrouter, "sarah");
+  assert.equal((await selectAutomaticVoice({ modo: "manual", id: "george" })).voz_openrouter, "george");
+  await assert.rejects(selectAutomaticVoice({ modo: "manual", id: "ausente" }), { code: "OPENROUTER_VOICE_UNAVAILABLE" });
+  assert.ok(!shortRequestSchema.shape.voz.safeParse({ modo: "automatica", proveedor: "cartesia" }).success);
 });

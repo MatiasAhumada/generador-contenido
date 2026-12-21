@@ -5,8 +5,9 @@ import type { ArtifactDraft, JobClaim, StageResult } from "@/server/domain/job";
 import { asJsonObject } from "@/server/domain/json";
 import { draftArtifact, jsonDraft } from "./artifacts";
 import { words, type ScriptBlock, type VoiceOptions } from "./text";
-import { assertCartesiaConfigured, durationFor, effectiveVoiceId, fixtureVoice, SAMPLE_RATE, synthesizeVoice, wordMark, type WordMark } from "@/server/providers/cartesia";
-import { synthesizeOpenRouterSpeech } from "@/server/providers/openrouter-speech";
+import { effectiveVoiceId } from "@/server/providers/cartesia";
+import { durationFor, fixtureVoice, SAMPLE_RATE, wordMark, type WordMark } from "@/server/domain/pcm";
+import { speechModel, speech } from "@/server/providers/openrouter-speech";
 import { completedReceipt, finishOperation, jobReceipt, recordOperationReceipt, rejectOperation, reserveOperation } from "@/server/repository/accounting.repository";
 import { ProviderRejected, StageFailure } from "@/server/errors/job-errors";
 import { readBlob } from "@/server/storage/media";
@@ -107,7 +108,6 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
   if (!words(text).length || Array.from(text).length > MAX_SECTION_CHARS) {
     throw new StageFailure("INVALID_VOICE_TEXT", "La sección de voz está vacía o excede el tamaño permitido.");
   }
-  if (!context.fixture && context.voice.proveedor === "cartesia") await assertCartesiaConfigured(context.claim.studioId);
   const characters = Array.from(text).length;
   const ids = blocks.map((block) => block.id);
   const selection = selectedVoice(context);
@@ -116,7 +116,8 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
   if (previousJobReceipt) return restoreSection(id, ids, previousJobReceipt);
   const previousReceipt = await completedReceipt(context.projectId, operation);
   if (previousReceipt) return restoreSection(id, ids, previousReceipt);
-  const reservation = await reserveOperation(context.claim, operation, context.voice.proveedor === "openrouter" ? (context.rate ?? "0.00008") : CARTESIA_REFERENCE_USD_PER_CHARACTER, characters, context.fixture, selection.model);
+  if (!context.fixture && context.voice.proveedor !== "openrouter") throw new ProviderRejected("OPENROUTER_VOICE_REQUIRED", "Elegí una voz de OpenRouter antes de regenerar el audio histórico.");
+  const reservation = await reserveOperation(context.claim, operation, context.voice.proveedor === "openrouter" ? (context.rate ?? "0.00008") : CARTESIA_REFERENCE_USD_PER_CHARACTER, characters, context.fixture, selection.model, context.voice.proveedor);
   if (reservation.receipt) {
     return restoreSection(id, ids, reservation.receipt);
   }
@@ -125,12 +126,11 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
     context.signal.throwIfAborted();
     let reply;
     if (context.fixture) reply = await fixtureVoice(text, context.voice, context.signal);
-    else if (context.voice.proveedor === "openrouter") reply = await synthesizeOpenRouterSpeech(context.claim.studioId, { text, model: context.voice.modelo_openrouter!, voice: context.voice.voz_openrouter! }, context.signal);
-    else reply = await synthesizeVoice(context.claim.studioId, text, context.voice, context.signal);
+    else reply = await speech.synthesize(context.claim.studioId, { text, model: speechModel.parse(selection.model), voice: selection.id }, context.signal);
     const chunk = await draftArtifact(`${id}.pcm`, reply.pcm);
     const receipt = asJsonObject({ checksum: chunk.checksum, bytes: chunk.bytes.toString(), marks: reply.marks, estimated: reply.estimated });
     await recordOperationReceipt(context.claim, operation, receipt);
-    await finishOperation(context.claim, operation, selection.model, characters, context.fixture, receipt);
+    await finishOperation(context.claim, operation, selection.model, characters, context.fixture, receipt, context.voice.proveedor);
     return { id, blocks: ids, pcm: reply.pcm, marks: reply.marks, estimated: reply.estimated };
   } catch (error) {
     if (error instanceof ProviderRejected || (context.fixture && context.signal.aborted)) {

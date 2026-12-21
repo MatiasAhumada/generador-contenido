@@ -1,3 +1,4 @@
+import { speechModel } from "./speech.schema";
 import { storyStyle } from "./story-style.schema";
 import { z } from "zod";
 import type { ShortPlan, ShortProfile } from "@/interfaces/short.interface";
@@ -12,7 +13,7 @@ export const shortRequestSchema = z.object({
   duracion: shortDuration, estilo: shortStyle, modelo: modelSchema.optional(), esfuerzo: effortSchema.optional(),
   movimiento: z.enum(["hibrido", "capas", "ilustraciones"]).optional(),
   preset_narrativo: storyStyle.optional(), referencia: referenceUpload.optional(), elenco: castUploads.optional(),
-  flujo_idea_v2: z.boolean().optional(), voz: z.object({ modo: z.enum(["automatica", "manual"]), proveedor: z.enum(["cartesia", "openrouter"]).optional(), modelo: z.enum(["elevenlabs/eleven-v4-turbo", "elevenlabs/eleven-v4"]).optional(), id: z.string().max(128).optional() }).strict().optional(),
+  flujo_idea_v2: z.boolean().optional(), voz: z.object({ modo: z.enum(["automatica", "manual"]), proveedor: z.literal("openrouter").optional(), modelo: speechModel.optional(), id: z.string().max(128).optional() }).strict().optional(),
 }).strict().refine((request) => request.movimiento !== "hibrido" || request.duracion === 30, "El modo híbrido está disponible para shorts de 30 segundos.").refine((request) => !request.referencia || request.movimiento === "hibrido", "La foto requiere Híbrido automático.").refine(request => !request.elenco?.length || (request.movimiento === "hibrido" && !request.referencia), "El elenco requiere Híbrido automático. Usá referencias individuales en lugar de una foto general.");
 export const shortPlanSchema: z.ZodType<ShortPlan> = z.object({
   investigacion: z.object({ resumen: z.string().min(1).max(6000),

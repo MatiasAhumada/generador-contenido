@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { ArrowUpRight, AudioLines, Check, CheckCheck, Eye, EyeOff, ImagePlus, KeyRound, LogOut, RefreshCw, ShieldCheck, Sparkles, Unplug } from "lucide-react";
+import { ArrowUpRight, Check, CheckCheck, Eye, EyeOff, ImagePlus, KeyRound, LogOut, RefreshCw, ShieldCheck, Sparkles, Unplug } from "lucide-react";
 import { motion } from "framer-motion";
 import type { ConnectionAction, ConnectionSetup } from "@/interfaces/connection.interface";
 import { connectionActionSchema } from "@/schemas/connection.schema";
@@ -15,14 +15,13 @@ interface ConnectionProps {
   setup?: ConnectionSetup; loading: boolean; busy: boolean; error: string;
   act: (action: ConnectionAction) => Promise<boolean>; refresh: () => Promise<void>;
 }
-type ConnectionName = "codex" | "cartesia" | "openrouter";
+type ConnectionName = "codex" | "openrouter";
 const services = [
   { id: "codex" as const, name: "Codex", role: "Guion y dirección", icon: Sparkles },
-  { id: "cartesia" as const, name: "Cartesia", role: "Voz alternativa", icon: AudioLines },
-  { id: "openrouter" as const, name: "OpenRouter", role: "Voz predeterminada", icon: ImagePlus },
+  { id: "openrouter" as const, name: "OpenRouter", role: "Imágenes, voz y video", icon: ImagePlus },
 ];
 
-function CredentialModal({ provider, setup, busy, act, done }: { provider: "cartesia" | "openrouter"; setup: ConnectionSetup; busy: boolean; act: ConnectionProps["act"]; done: () => void }) {
+function CredentialModal({ provider, setup, busy, act, done }: { provider: "openrouter"; setup: ConnectionSetup; busy: boolean; act: ConnectionProps["act"]; done: () => void }) {
   const [visible, setVisible] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -55,7 +54,7 @@ export function ShortConnections({ setup, loading, busy, error, act, refresh }: 
   const [active, setActive] = useState<ConnectionName | null>(null);
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
-  const states = { codex: Boolean(setup?.codex.conectado), cartesia: Boolean(setup?.cartesia), openrouter: Boolean(setup?.openrouter) };
+  const states = { codex: Boolean(setup?.codex.conectado), openrouter: Boolean(setup?.openrouter) };
   const connected = Object.values(states).filter(Boolean).length;
   async function check() {
     setChecking(true); setNotice("");
@@ -63,8 +62,8 @@ export function ShortConnections({ setup, loading, busy, error, act, refresh }: 
     finally { setChecking(false); }
   }
   return <section aria-label="Conexiones del estudio" className="connections-strip">
-    <div className="mb-3 flex items-center justify-between gap-3 px-1 text-xs"><p className="font-medium text-muted-foreground">{setup?.listo ? "Listo para generar" : "Conectá Codex y OpenRouter"}</p><span className="flex items-center gap-2 text-muted-foreground">{loading && <Spinner />}{connected} de 3 conectados · Cartesia opcional</span></div>
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">{services.map(({ id, name, role, icon: Icon }, index) => <motion.div key={id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 + index * 0.06 }} whileHover={{ y: -4 }} whileTap={{ scale: 0.98 }}><Button id={`connect-${id}`} variant="outline" onClick={() => { setActive(id); setNotice(""); }} disabled={loading} className="connection-tile min-h-21 w-full justify-start gap-3 rounded-2xl p-4 text-left" aria-label={`${states[id] ? "Configurar" : "Conectar"} ${name}`}><span className="connection-icon grid size-10 shrink-0 place-items-center rounded-xl"><Icon className="size-5" /></span><span className="flex min-w-0 flex-1 flex-col gap-1"><span className="text-sm font-semibold">{name}</span><span className="text-[11px] font-normal text-muted-foreground">{role}</span></span><span className="shrink-0 text-accent-foreground">{states[id] ? <Check className="size-4 text-success" /> : <ArrowUpRight className="size-4" />}</span></Button></motion.div>)}</div>
+    <div className="mb-3 flex items-center justify-between gap-3 px-1 text-xs"><p className="font-medium text-muted-foreground">{setup?.listo ? "Listo para generar" : "Conectá Codex y OpenRouter"}</p><span className="flex items-center gap-2 text-muted-foreground">{loading && <Spinner />}{connected} de {services.length} conectados</span></div>
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{services.map(({ id, name, role, icon: Icon }, index) => <motion.div key={id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 + index * 0.06 }} whileHover={{ y: -4 }} whileTap={{ scale: 0.98 }}><Button id={`connect-${id}`} variant="outline" onClick={() => { setActive(id); setNotice(""); }} disabled={loading} className="connection-tile min-h-21 w-full justify-start gap-3 rounded-2xl p-4 text-left" aria-label={`${states[id] ? "Configurar" : "Conectar"} ${name}`}><span className="connection-icon grid size-10 shrink-0 place-items-center rounded-xl"><Icon className="size-5" /></span><span className="flex min-w-0 flex-1 flex-col gap-1"><span className="text-sm font-semibold">{name}</span><span className="text-[11px] font-normal text-muted-foreground">{role}</span></span><span className="shrink-0 text-accent-foreground">{states[id] ? <Check className="size-4 text-success" /> : <ArrowUpRight className="size-4" />}</span></Button></motion.div>)}</div>
     {error && !active && <div className="mt-3"><Alert>{error}<Button variant="ghost" size="sm" onClick={() => void refresh()}>Reintentar</Button></Alert></div>}
     {services.map(({ id, name, icon: Icon }) => <GenericModal key={id} returnFocusId={`connect-${id}`} open={active === id} onOpenChange={(open) => { if (!open) setActive(null); }} title={id === "codex" ? "Tu creatividad, con Codex." : `Conectá ${name}`} description={id === "codex" ? "Usá tu cuenta de ChatGPT para investigar y dar forma a cada historia." : "Configurá la conexión una vez. El estudio la recuerda por vos."} busy={busy}>
       <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 p-4"><span className="connection-icon grid size-11 place-items-center rounded-xl"><Icon className="size-5" /></span><div className="text-sm font-semibold">{name}<p className="mt-1 text-xs font-normal text-muted-foreground">{states[id] ? "Conexión guardada" : "Configuración pendiente"}</p></div></div>

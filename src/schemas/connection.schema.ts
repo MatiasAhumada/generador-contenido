@@ -19,5 +19,5 @@ export const connectionSetupSchema = z.object({
 });
 export const connectionActionSchema = z.discriminatedUnion("accion", [
   z.object({ accion: z.enum(["conectar", "cancelar", "desconectar", "completar_simulacion", "comprobar"]) }).strict(),
-  z.object({ accion: z.literal("clave"), proveedor: z.enum(["cartesia", "openrouter"]), clave: z.string().trim().min(1).max(1000).regex(/^[!-~]+$/) }).strict(),
+  z.object({ accion: z.literal("clave"), proveedor: z.literal("openrouter"), clave: z.string().trim().min(1).max(1000).regex(/^[!-~]+$/) }).strict(),
 ]);

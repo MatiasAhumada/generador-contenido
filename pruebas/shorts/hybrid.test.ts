@@ -39,7 +39,7 @@ import { quoteReferenceImage } from "@/server/providers/reference-image";
 import { StageFailure } from "@/server/errors/job-errors";
 import { directShortAudio } from "@/server/pipeline/short-audio";
 import { quoteVideo, videoApiUrl, HYBRID_VIDEO_MODEL, type VideoQuote } from "@/server/providers/openrouter-video";
-import { durationFor, SAMPLE_RATE } from "@/server/providers/cartesia";
+import { durationFor, SAMPLE_RATE } from "@/server/domain/pcm";
 import { assembleVoice, pcmMetrics, renderDirectedSection } from "@/server/pipeline/audio";
 import { voiceOptions } from "@/server/pipeline/text";
 
@@ -108,7 +108,7 @@ test("flujo híbrido único, reservas concurrentes, recuperación sin reenvío, 
     await executeJob(claim, settings, new AbortController().signal);
     const job = await d.job.findUniqueOrThrow({ where: { id: claim.id } }); assert.equal(job.state, "succeeded", `${job.errorCode}: ${job.message}`);
     const project = await d.project.findFirstOrThrow({ where: { studioId: studio, publicId: pid } });
-    const operations = await d.jobOperation.findMany({ where: { job: { projectId: project.id }, provider: "openrouter" } }); assert.equal(operations.length, 2);
+    const operations = await d.jobOperation.findMany({ where: { job: { projectId: project.id }, step: "assets", provider: "openrouter" } }); assert.equal(operations.length, 2);
     assert.ok(operations.every((operation) => operation.state === "completed" && operation.simulated)); assert.equal((await hybridSpending(project.id)).comprometido_usd, 0.32);
     const detail = await getProject(studio, pid); assert.ok(detail.video.vista); const assets = detail.pasos.find((step) => step.id === "assets"); assert.ok(assets);
     const decisions = asJsonObject(assets.salidas).decisiones; assert.ok(Array.isArray(decisions)); assert.equal(decisions.filter((entry) => asJsonObject(entry).modo === "clip").length, 2);
@@ -124,7 +124,7 @@ test("flujo híbrido único, reservas concurrentes, recuperación sin reenvío, 
       assert.equal(choices.filter((entry) => asJsonObject(entry).modo === "clip").length, count);
       await closeJob(probeClaim);
     }
-    assert.equal(await d.jobOperation.count({ where: { provider: "openrouter", job: { projectId: project.id } } }), 2, "Reutilizar clips válidos no vuelve a cobrar.");
+    assert.equal(await d.jobOperation.count({ where: { provider: "openrouter", step: "assets", job: { projectId: project.id } } }), 2, "Reutilizar clips válidos no vuelve a cobrar.");
     const exported = await d.export.findFirstOrThrow({ where: { projectId: project.id } }); await copyFile(join(root, "exports", `${exported.id}.mp4`), join(output, "Hibrido-automatico-fixture-30s.mp4"));
     const testClip = operations[0].receipt; const checksum = asJsonObject(testClip).checksum; assert.equal(typeof checksum, "string");
     const { readBlob } = await import("@/server/storage/media"); const clipBytes = await readBlob(String(checksum));

@@ -65,7 +65,7 @@ async function storedResult(operation: OperationWithJob): Promise<boolean> {
   const bytes = BigInt(parsed.data.bytes);
   const recovery = await readRecoveryBlob(checksum, bytes).catch(() => null);
   if (recovery) return true;
-  if (providerFor(operation) === "openrouter") {
+  if (stepFor(operation) === "assets" && providerFor(operation) === "openrouter") {
     try {
       if (r2Configured()) {
         const remote = await readImageByChecksum(operation.job.studioId, checksum, AbortSignal.timeout(45_000));

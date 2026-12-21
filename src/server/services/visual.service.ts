@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import axios from "axios";
 import { z } from "zod";
 import { adjustment, createJobInput, requestKey } from "@/server/domain/job";
 import { asJsonObject, jsonObjectSchema, type JsonObject } from "@/server/domain/json";
@@ -22,7 +21,6 @@ import { attachVisualFiles, editProjectConfig, proposalJob, updateVisualParams, 
 import { cleanupRemoteMediaCopies } from "@/server/repository/media.repository";
 import { approveMoodboardForProject, moodboardForProject } from "@/server/repository/moodboard.repository";
 import { putImage, type ImageProject } from "@/server/storage/r2";
-import { providerKey } from "@/server/services/provider.service";
 import { providerMode } from "@/server/config/worker";
 import { enqueueJob } from "./job.service";
 
@@ -327,9 +325,7 @@ export async function readVisualForm(request: Request) {
 
 const catalogProvider = z.enum(["jamendo", "freesound"]);
 const catalogIdentifier = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
-const catalogResult = z.object({ proveedor: catalogProvider, id: catalogIdentifier, titulo: z.string().max(200),
-  artista: z.string().max(200), duracion: z.number().nonnegative(), licencia: z.string().max(500),
-  origen: z.url(), previsualizacion: z.url().nullable() });
+const retiredCatalog = "El catálogo externo de sonido se retiró. Adjuntá un audio local para continuar.";
 
 type CatalogProvider = "jamendo" | "freesound";
 type CatalogResult = { proveedor: CatalogProvider; id: string; titulo: string; artista: string; duracion: number;
@@ -371,44 +367,8 @@ export async function searchSoundCatalog(studioId: string, pid: string, input: {
     const results = provider === "jamendo" ? [fixtureSound("jamendo", "fixture-ambient-01")] : [fixtureSound("freesound", "fixture-effect-01")];
     return { proveedor: provider, resultados: results.filter((result) => result !== null && result.titulo.toLowerCase().includes(query.toLowerCase())) };
   }
-  const key = await providerKey(studioId, provider);
-  if (!key) throw new ApiError(409, "PROVIDER_KEY_REQUIRED", `Configurá la clave de ${provider} para buscar audio.`);
-  try {
-    if (provider === "jamendo") {
-      const response = await axios.get("https://api.jamendo.com/v3.0/tracks/", { params: {
-        client_id: key, format: "json", limit: 15, search: query, audioformat: "mp31", audiodlformat: "mp32",
-      }, maxRedirects: 0, timeout: 12_000, maxContentLength: 1_000_000, signal });
-      const rows = z.object({ results: z.array(z.record(z.string(), z.unknown())) }).parse(response.data).results;
-      return { proveedor: provider, resultados: rows.flatMap((row) => {
-        const id = catalogIdentifier.safeParse(row.id).data;
-        const title = z.string().max(200).safeParse(row.name).data;
-        if (!id || !title) return [];
-        return [catalogResult.parse({ proveedor: provider, id, titulo: title,
-          artista: z.string().max(200).safeParse(row.artist_name).data ?? "",
-          duracion: z.number().nonnegative().safeParse(row.duration).data ?? 0,
-          licencia: z.string().max(500).safeParse(row.license_ccurl).data ?? "Licencia indicada en Jamendo",
-          origen: z.url().parse(row.shareurl), previsualizacion: z.url().nullable().safeParse(row.audio).data ?? null })];
-      }) };
-    }
-    const response = await axios.get("https://freesound.org/apiv2/search/", { params: {
-      query, page_size: 15, fields: "id,name,username,duration,license,url,previews",
-    }, headers: { Authorization: `Token ${key}` }, maxRedirects: 0, timeout: 12_000, maxContentLength: 1_000_000, signal });
-    const rows = z.object({ results: z.array(z.record(z.string(), z.unknown())) }).parse(response.data).results;
-    return { proveedor: provider, resultados: rows.flatMap((row) => {
-      const id = catalogIdentifier.safeParse(row.id).data;
-      const title = z.string().max(200).safeParse(row.name).data;
-      if (!id || !title) return [];
-      const previews = z.record(z.string(), z.unknown()).safeParse(row.previews).data ?? {};
-      return [catalogResult.parse({ proveedor: provider, id, titulo: title,
-        artista: z.string().max(200).safeParse(row.username).data ?? "",
-        duracion: z.number().nonnegative().safeParse(row.duration).data ?? 0,
-        licencia: z.string().max(500).safeParse(row.license).data ?? "Licencia indicada en Freesound",
-        origen: z.url().parse(row.url), previsualizacion: z.url().nullable().safeParse(previews["preview-hq-mp3"]).data ?? null })];
-    }) };
-  } catch {
-    signal.throwIfAborted();
-    throw new ApiError(502, "SOUND_CATALOG_UNAVAILABLE", "No se pudo consultar el catálogo de audio.");
-  }
+  signal.throwIfAborted();
+  throw new ApiError(410, "SOUND_CATALOG_RETIRED", retiredCatalog);
 }
 
 export async function importSoundCatalog(studioId: string, pid: string, input: unknown, signal: AbortSignal) {
@@ -416,49 +376,11 @@ export async function importSoundCatalog(studioId: string, pid: string, input: u
   const selection = z.object({ proveedor: catalogProvider, id: catalogIdentifier }).parse(input);
   const provider = selection.proveedor;
   const id = selection.id;
-  let track = fixtureSound(provider, id);
-  let bytes = waveFixture();
-  let extension = "wav";
-  if (providerMode() !== "fixture") {
-    const key = await providerKey(studioId, provider);
-    if (!key) throw new ApiError(409, "PROVIDER_KEY_REQUIRED", `Configurá la clave de ${provider} para descargar audio.`);
-    if (provider === "jamendo") {
-      const response = await axios.get("https://api.jamendo.com/v3.0/tracks/", { params: {
-        client_id: key, format: "json", id, limit: 1, audioformat: "mp31", audiodlformat: "mp32",
-      }, maxRedirects: 0, timeout: 12_000, maxContentLength: 1_000_000, signal });
-      const row = z.object({ results: z.array(z.record(z.string(), z.unknown())).min(1).max(1) }).parse(response.data).results[0];
-      if (row.audiodownload_allowed !== true) throw new ApiError(409, "SOUND_LICENSE_UNAVAILABLE", "Jamendo no permite descargar este tema.");
-      const url = z.url().parse(row.audiodownload ?? row.audio);
-      if (new URL(url).protocol !== "https:" || !/(?:^|\.)jamendo\.com$/i.test(new URL(url).hostname)) {
-        throw new ApiError(502, "SOUND_CATALOG_UNAVAILABLE", "Jamendo devolvió un enlace de audio no válido.");
-      }
-      const audio = await axios.get<ArrayBuffer>(url, { responseType: "arraybuffer", maxRedirects: 3, timeout: 25_000,
-        maxContentLength: maxSoundBytes, signal, beforeRedirect: (options) => {
-          if (!/(?:^|\.)jamendo\.com$/i.test(options.hostname ?? "")) throw new Error("Untrusted Jamendo redirect");
-        } });
-      bytes = Buffer.from(audio.data);
-      track = catalogResult.parse({ proveedor: provider, id, titulo: row.name, artista: row.artist_name,
-        duracion: row.duration, licencia: row.license_ccurl ?? "Licencia indicada en Jamendo",
-        origen: row.shareurl, previsualizacion: row.audio ?? null });
-      extension = "mp3";
-    } else {
-      const response = await axios.get(`https://freesound.org/apiv2/sounds/${encodeURIComponent(id)}/`, {
-        headers: { Authorization: `Token ${key}` }, maxRedirects: 0, timeout: 12_000, maxContentLength: 1_000_000, signal,
-      });
-      const row = z.record(z.string(), z.unknown()).parse(response.data);
-      const previews = z.record(z.string(), z.unknown()).parse(row.previews);
-      const url = z.url().parse(previews["preview-hq-mp3"]);
-      if (new URL(url).protocol !== "https:" || new URL(url).hostname !== "cdn.freesound.org") {
-        throw new ApiError(502, "SOUND_CATALOG_UNAVAILABLE", "Freesound devolvió un enlace de audio no válido.");
-      }
-      const audio = await axios.get<ArrayBuffer>(url, { responseType: "arraybuffer", maxRedirects: 0,
-        timeout: 25_000, maxContentLength: maxSoundBytes, signal });
-      bytes = Buffer.from(audio.data);
-      track = catalogResult.parse({ proveedor: provider, id, titulo: row.name, artista: row.username,
-        duracion: row.duration, licencia: row.license, origen: row.url, previsualizacion: url });
-      extension = "mp3";
-    }
-  }
+  signal.throwIfAborted();
+  if (providerMode() !== "fixture") throw new ApiError(410, "SOUND_CATALOG_RETIRED", retiredCatalog);
+  const track = fixtureSound(provider, id);
+  const bytes = waveFixture();
+  const extension = "wav";
   if (!track) throw new ApiError(404, "SOUND_NOT_FOUND", "El audio ya no aparece en el catálogo.");
   if (!bytes.length || bytes.byteLength > maxSoundBytes) throw new ApiError(413, "SOUND_TOO_LARGE", "El audio supera el tamaño permitido.");
   const name = `${provider}-${id}.${extension}`;

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { StageFailure } from "@/server/errors/job-errors";
-import { durationFor, SAMPLE_RATE } from "@/server/providers/cartesia";
+import { durationFor, SAMPLE_RATE } from "@/server/domain/pcm";
 import { dropRenderDirectory, makeRenderDirectory } from "@/server/storage/exports";
 import type { AudioPart } from "./audio";
 import { ffmpeg } from "./media-process";

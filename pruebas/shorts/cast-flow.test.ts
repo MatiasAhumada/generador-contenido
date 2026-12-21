@@ -71,7 +71,8 @@ test("Crear/Editar → elenco → Codex simulado → fotograma: dos imágenes re
     let posted: unknown; let posts = 0;
     const generated = await sharp({ create: { width: 180, height: 320, channels: 3, background: "#ab354b" } }).png().toBuffer();
     mock.method(axios, "post", async (target: string, body: unknown) => { assert.equal(target, "https://openrouter.ai/api/v1/images"); posted = body; posts++; return { status: 200, data: { data: [{ b64_json: generated.toString("base64") }], usage: { cost: "0.034" } } }; });
-    mock.method(axios, "get", async () => ({ data: { id: "bytedance-seed/seedream-5-0-flash", endpoints: [{ provider_tag: "fixture", supported_parameters: { input_references: { min: 0, max: 1 }, resolution: { values: ["1K"] }, aspect_ratio: { values: ["9:16"] } }, pricing: [{ billable: "output_image", unit: "image", cost_usd: "0.018" }, { billable: "input_image", unit: "image", cost_usd: "0.008" }] }] } }));
+    let maximumReferences = 2;
+    mock.method(axios, "get", async () => ({ data: { id: "bytedance-seed/seedream-5-0-flash", endpoints: [{ provider_tag: "fixture", supported_parameters: { input_references: { min: 0, max: maximumReferences }, resolution: { values: ["1K"] }, aspect_ratio: { values: ["9:16"] } }, pricing: [{ billable: "output_image", unit: "image", cost_usd: "0.018" }, { billable: "input_image", unit: "image", cost_usd: "0.008" }] }] } }));
     const logRoot = join(tmpdir(), "delta-ai-studio-dev"); await mkdir(logRoot, { recursive: true });
     server = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "dev", "--webpack", "--hostname", "127.0.0.1", "--port", "3020"], { env: { ...process.env, NODE_ENV: "development" }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let logs = ""; server.stdout?.on("data", chunk => { logs = (logs + String(chunk)).slice(-8000); }); server.stderr?.on("data", chunk => { logs = (logs + String(chunk)).slice(-8000); });
@@ -142,6 +143,7 @@ test("Crear/Editar → elenco → Codex simulado → fotograma: dos imágenes re
     // A second scene only receives its one assigned character.
     await makeCastFrame(context, direction, direction.escenas[1], generateImage); assert.equal((posted as typeof body).input_references.length, 1); assert.ok((posted as typeof body).prompt.includes(cast[1].id)); assert.ok(!(posted as typeof body).prompt.includes(cast[0].id));
     // Strict live preflight, mocked catalog: max one reference cannot silently send a two-person shot.
+    maximumReferences = 1;
     await assert.rejects(makeCastFrame({ ...context, payload: { ...context.payload, providerMode: "live" } }, direction, direction.escenas[0], generateImage), /requiere 2 referencias.*admite 0–1/); assert.equal(posts, 2); assert.match((await castView(studio, pid)).motivo ?? "", /requiere 2 referencias/);
     await executeJob(claim, settings, new AbortController().signal); assert.equal(posts, 2, "the preview must reuse the paid-operation receipt");
     const done = await request(`/api/trabajos/${claim.id}`); assert.equal(done.data.estado_interno, "succeeded"); const imageUrl = done.data.resultado.imagen; assert.ok(imageUrl.startsWith(`/a/${pid}/`)); const media = await fetch(base + imageUrl, { headers: { Cookie: cookie } }); assert.equal(media.status, 200); const meta = await sharp(Buffer.from(await media.arrayBuffer())).metadata(); assert.equal(meta.width, 720); assert.equal(meta.height, 1280);

@@ -14,7 +14,7 @@ import { RehearsalScene } from "@/components/studio/short-rehearsal-scene";
 import { planJob } from "@/server/services/job.service";
 import { createJobInput } from "@/server/domain/job";
 import { assertProjectBudget } from "@/server/repository/project-budget";
-import { durationFor } from "@/server/providers/cartesia";
+import { durationFor } from "@/server/domain/pcm";
 import { wavPcm } from "@/server/pipeline/audio";
 import { shortsForStudio } from "@/server/services/short.service";
 

@@ -28,7 +28,7 @@ export async function shortSetup(studioId: string): Promise<ConnectionSetup> {
   const simulated = providerMode() === "fixture";
   const store = providerSecretStoreAvailable();
   return completeShortSetup({ simulado: simulated, codex, cartesia: Boolean(presence.cartesia?.puesta),
-    openrouter: Boolean(presence.openrouter?.puesta), almacen: store }, saved.some((entry) => entry.provider === "openrouter" && Boolean(entry.ciphertext)), true, false);
+    openrouter: Boolean(presence.openrouter?.puesta), almacen: store }, saved.some((entry) => entry.provider === "openrouter" && Boolean(entry.ciphertext)));
 }
 
 export async function changeShortSetup(studioId: string, raw: unknown, signal: AbortSignal): Promise<ConnectionSetup> {
@@ -36,7 +36,7 @@ export async function changeShortSetup(studioId: string, raw: unknown, signal: A
   if (action.accion === "clave") await editProviderKeys(studioId, { [action.proveedor]: action.clave });
   else if (action.accion === "comprobar") {
     const checks = await checkProviders(studioId, signal);
-    const invalid = checks.filter((entry) => ["cartesia", "openrouter"].includes(entry.proveedor) && !["ok", "sin_clave"].includes(entry.estado));
+    const invalid = checks.filter((entry) => entry.proveedor === "openrouter" && !["ok", "sin_clave"].includes(entry.estado));
     if (invalid.length) throw new ApiError(409, "PROVIDER_CHECK_FAILED", `Revisá la conexión de ${invalid.map((entry) => entry.proveedor).join(" y ")}. La credencial guardada no se pudo validar.`);
   } else if (providerMode() === "fixture") {
     if (!fixtureConnections.has(studioId) && fixtureConnections.size >= 64) throw new ApiError(429, "FIXTURE_LIMIT", "Reiniciá el servidor de prueba para ensayar más cuentas.");
@@ -55,9 +55,6 @@ export async function changeShortSetup(studioId: string, raw: unknown, signal: A
   return shortSetup(studioId);
 }
 
-export async function shortGenerationChoice(studioId: string, requested: Partial<GenerationChoice>, voiceProvider: "openrouter" | "cartesia" = "openrouter"): Promise<GenerationChoice> {
-  const setup = await shortSetup(studioId);
-  if (voiceProvider === "openrouter") return chooseShortModel(setup, requested);
-  return chooseShortModel(completeShortSetup({ simulado: setup.simulado, codex: setup.codex, cartesia: setup.cartesia,
-    openrouter: setup.openrouter, almacen: setup.almacen }, Boolean(setup.cartesia), false, true), requested);
+export async function shortGenerationChoice(studioId: string, requested: Partial<GenerationChoice>): Promise<GenerationChoice> {
+  return chooseShortModel(await shortSetup(studioId), requested);
 }

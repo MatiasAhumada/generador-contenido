@@ -76,7 +76,7 @@ export function useShortStudio(initial: ShortSummary[], initialSelected?: string
     await reload();
   }
 
-  async function create(idea: string, duration: ShortProfile["duration"], style: ShortProfile["style"], choice: GenerationChoice, voice?: { modo: "automatica" | "manual"; proveedor?: "openrouter" | "cartesia"; modelo?: "elevenlabs/eleven-v4-turbo" | "elevenlabs/eleven-v4"; id?: string }) {
+  async function create(idea: string, duration: ShortProfile["duration"], style: ShortProfile["style"], choice: GenerationChoice, voice?: { modo: "automatica" | "manual"; proveedor?: "openrouter"; modelo?: "elevenlabs/eleven-v4-turbo" | "elevenlabs/eleven-v4"; id?: string }) {
     if (lock.current) return false;
     lock.current = true; setBusy(true); setError("");
     try {

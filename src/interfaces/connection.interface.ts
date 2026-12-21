@@ -12,4 +12,4 @@ export interface ConnectionSetup {
   almacen: boolean; pendientes: { id: string; nombre: string }[];
 }
 export type ConnectionAction = { accion: "conectar" | "cancelar" | "desconectar" | "completar_simulacion" | "comprobar" }
-  | { accion: "clave"; proveedor: "cartesia" | "openrouter"; clave: string };
+  | { accion: "clave"; proveedor: "openrouter"; clave: string };

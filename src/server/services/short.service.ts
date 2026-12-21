@@ -10,46 +10,29 @@ import { exportView } from "./export.service";
 import { shortGenerationChoice } from "./short-setup.service";
 import { editCast } from "./cast.service";
 import { saveReference, normalizeReference } from "./visual-reference.service";
-import { providerMode } from "@/server/config/worker";
-import { voiceCatalog } from "@/server/providers/cartesia";
-import { openRouterSpeechVoices, speechModel } from "@/server/providers/openrouter-speech";
+import { defaultVoice, type SpeechModel } from "@/schemas/speech.schema";
+import { speechVoices } from "./speech-catalog.service";
 import { ApiError } from "@/server/errors/api-error";
 function automaticShortDuration(config: unknown, measured: unknown, target: number) {
   const actual = Number(measured);
   return asJsonObject(config).flujo_idea_v2 && Number.isFinite(actual) && actual > 0 ? Math.round(actual * 10) / 10 : target;
 }
-export async function selectAutomaticVoice(studioId: string, _idea: string, selected?: { modo: "automatica" | "manual"; id?: string }) {
-  const voices = providerMode() === "fixture" ? [
-    { id: "11111111-1111-4111-8111-111111111111", nombre: "Micaela", idioma: "es", nativa: true },
-    { id: "22222222-2222-4222-8222-222222222222", nombre: "Felipe", idioma: "es", nativa: true },
-  ] : await voiceCatalog(studioId, selected?.modo === "manual" ? undefined : "es", false);
-  return selectShortVoice(voices, selected);
-}
-export function selectShortVoice(voices: { id: string; nombre: string; idioma: string; nativa: boolean }[], selected?: { modo: "automatica" | "manual"; id?: string }) {
-  const manual = selected?.modo === "manual";
-  if (manual) {
-    const voice = voices.find(voice => voice.id === selected.id);
-    if (!voice) throw new ApiError(400, "CARTESIA_VOICE_UNAVAILABLE", "La voz manual no figura en el catálogo de Cartesia. Elegí otra o comprobá tu clon.");
-    return { voz_id: voice.id, voz_nombre: voice.nombre, modo: "manual" };
+export async function selectAutomaticVoice(selected?: { modo: "automatica" | "manual"; modelo?: SpeechModel; id?: string }) {
+  const model = selected?.modelo ?? defaultVoice.modelo_openrouter;
+  const voices = await speechVoices(model);
+  const id = selected?.id ?? defaultVoice.voz_openrouter;
+  if (!voices.includes(id) || (selected?.modo === "manual" && !selected.id)) {
+    throw new ApiError(400, "OPENROUTER_VOICE_UNAVAILABLE", "Elegí una voz disponible para este modelo de OpenRouter.");
   }
-  const eligible = voices.filter(voice => voice.idioma.split("-")[0] === "es" || voice.nativa);
-  if (!eligible.length) throw new ApiError(409, "CARTESIA_VOICES_REQUIRED", "Cartesia no devolvió voces aptas para español. Revisá la conexión y reintentá.");
-  const micaela = eligible.find(voice => voice.nombre.trim().toLocaleLowerCase("es") === "micaela");
-  if (!micaela) throw new ApiError(409, "CARTESIA_MICAELA_UNAVAILABLE", "Micaela no está disponible en Cartesia. Elegí una voz manual en Voz, como Felipe si aparece en tu catálogo, o reintentá cuando vuelva.");
-  return { voz_id: micaela.id, voz_nombre: micaela.nombre, modo: "automatica" };
+  return { proveedor: "openrouter", modelo_openrouter: model, voz_openrouter: id, voz_nombre: id, modo: selected?.modo ?? "automatica" };
 }
+
 export async function createShort(studioId: string, input: unknown) {
   const request = shortRequestSchema.parse(input);
-  const provider = request.voz?.proveedor ?? "openrouter";
-  const choice = await shortGenerationChoice(studioId, { modelo: request.modelo, esfuerzo: request.esfuerzo }, provider);
-  const automatic = request.flujo_idea_v2 === true;
-  const voice = automatic ? provider === "openrouter" ? await (async () => {
-    const model = speechModel.parse(request.voz?.modelo ?? "elevenlabs/eleven-v4-turbo");
-    const voices = providerMode() === "fixture" ? ["sarah", "laura", "george"] : await openRouterSpeechVoices(model);
-    const id = request.voz?.id ?? "sarah";
-    if (!voices.includes(id)) throw new ApiError(400, "OPENROUTER_VOICE_UNAVAILABLE", "Esa voz no figura en el modelo de OpenRouter elegido.");
-    return { proveedor: "openrouter", modelo_openrouter: model, voz_openrouter: id, voz_nombre: id, modo: request.voz?.modo ?? "automatica" };
-  })() : { ...await selectAutomaticVoice(studioId, request.idea, request.voz), proveedor: "cartesia" } : null;
+  const choice = await shortGenerationChoice(studioId, { modelo: request.modelo, esfuerzo: request.esfuerzo });
+  const automatic = Boolean(request.flujo_idea_v2);
+  let voice;
+  if (automatic) voice = await selectAutomaticVoice(request.voz);
   if (automatic && (request.referencia || request.elenco?.length)) throw new ApiError(400, "REFERENCES_DISABLED", "El flujo nuevo crea su propio elenco. Quitá las imágenes adjuntas para generar.");
   if (request.referencia) await normalizeReference(request.referencia);
   for (const member of request.elenco ?? []) await normalizeReference({ imagen: member.imagen });

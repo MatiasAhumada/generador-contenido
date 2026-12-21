@@ -12,7 +12,7 @@ import { asJsonObject, type JsonObject } from "@/server/domain/json";
 import { StageFailure } from "@/server/errors/job-errors";
 import { workerConfig } from "@/server/config/worker";
 import { codexJson } from "@/server/providers/codex";
-import { wordMark } from "@/server/providers/cartesia";
+import { wordMark } from "@/server/domain/pcm";
 import { draftArtifact, jsonDraft } from "./artifacts";
 import { assembleVoice, localPart, renderDirectedSection, renderSection, sectionSchema, synthesizeBlocks, wavPcm, type AudioPart, type SpeechContext } from "./audio";
 import { calculateBrief, ingest, normalizeBlocks, scriptOutput, sourceBlocks, voiceOptions, words, type ScriptBlock } from "./text";

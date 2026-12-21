@@ -1,3 +1,4 @@
+import { defaultVoice, speechModel } from "@/schemas/speech.schema";
 import { editedEditorialDirection } from "@/server/pipeline/editorial-direction-edits";
 import { z } from "zod";
 import { STEP_KEYS, type StepKey, stepKeySchema } from "@/constants/pipeline.constant";
@@ -108,20 +109,14 @@ export async function createProject(studioId: string, raw: unknown, style?: stri
     if (Object.keys(brief).length) parameters.brief = brief;
     if (Object.keys(guion).length) parameters.guion = guion;
 
+    parameters.voz = { ...parameters.voz, ...defaultVoice };
     const short = shortProfile(config);
     if (short) {
       parameters.brief = { ...parameters.brief, formato: "vertical", duracion_objetivo_s: short.duration, idioma_salida: "es", hueco_minimo: 0, palabras_por_bloque: 12 };
-      parameters.voz = { modelo: "sonic-3.5", idioma: "es", velocidad: "normal", hueco_minimo: 0 };
+      parameters.voz = { ...defaultVoice, idioma: "es", velocidad: "normal", hueco_minimo: 0 };
       if (config.flujo_idea_v2) {
-        const selection = z.discriminatedUnion("proveedor", [
-          z.object({ proveedor: z.literal("openrouter"), modelo_openrouter: z.enum(["elevenlabs/eleven-v4-turbo", "elevenlabs/eleven-v4"]), voz_openrouter: z.string().min(1) }),
-          z.object({ proveedor: z.literal("cartesia"), voz_id: z.string().uuid() }),
-        ]).safeParse(config.voz_automatica);
-        if (selection.success) parameters.voz = { ...parameters.voz, ...selection.data };
-        else {
-          const previous = z.object({ voz_id: z.string().uuid() }).parse(config.voz_automatica);
-          parameters.voz.voz_id = previous.voz_id;
-        }
+        const selection = z.object({ proveedor: z.literal("openrouter"), modelo_openrouter: speechModel, voz_openrouter: z.string().min(1).max(128) }).parse(config.voz_automatica);
+        parameters.voz = { ...parameters.voz, ...selection };
       }
       parameters.assets = { modelo_openrouter: SHORT_IMAGE_MODEL, calidad: "low", referencias: [], guia: shortArtDirection(short), max_s: SHORT_SCENE_SECONDS };
       if (config.flujo_idea_v2) { parameters.assets.modo_visual = "automatico"; parameters.assets.guia = config.motor_3d === true ? "Personajes 3D estilizados, actuación por escena y render local." : "Caricatura 2D original dirigida por escena."; }
@@ -129,12 +124,6 @@ export async function createProject(studioId: string, raw: unknown, style?: stri
       if (config.modo_visual === "capas") parameters.assets.modo_visual = "capas";
       if (config.modo_visual === "hibrido") {
         parameters.assets.modo_visual = "hibrido";
-        const previous = await database.$queryRaw<{ params: Prisma.JsonValue }[]>`
-          SELECT v."params" FROM "StepVersion" v JOIN "StepState" s ON v."stepId" = s."id" AND v."number" = s."activeNumber"
-          JOIN "Project" p ON s."projectId" = p."id" WHERE s."key" = 'voz' AND p."studioId" = ${studioId}
-            AND p."trashedAt" IS NULL AND length(v."params"->>'voz_id') > 0 ORDER BY v."createdAt" DESC LIMIT 1`;
-        const voice = z.object({ voz_id: z.string().min(1), modelo: z.string().optional(), velocidad: z.string().optional() }).safeParse(previous[0]?.params);
-        if (voice.success) parameters.voz = { ...parameters.voz, ...voice.data };
       }
       parameters.callouts = { subtitulos: true, subtitulo_tam: 34, transicion: "fundido" };
       if (config.flujo_idea_v2) parameters.callouts = { subtitulos: true, subtitulo_tam: 38, transicion: "corte", paleta: { texto: "#ffffff", acento: config.historias_animadas ? "#7de3e0" : "#ffffff", fondo: "#242132" } };

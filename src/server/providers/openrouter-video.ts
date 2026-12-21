@@ -1,14 +1,12 @@
-import { STUDIO_NAME } from "@/constants/brand.constant";
+import { origin, headers, mediaResponse, catalogLimits } from "./openrouter-client";
 import axios from "axios";
 import { z } from "zod";
-import { providerKey } from "@/server/services/provider.service";
 import { StageFailure } from "@/server/errors/job-errors";
 import { decimalUsd, usdInput, usdMicros } from "@/server/domain/money";
 
 export const clipResolution = z.enum(["480p", "720p"]);
 export type ClipResolution = z.output<typeof clipResolution>;
 export const HYBRID_VIDEO_MODEL = "x-ai/grok-imagine-video-1.5-lite";
-const origin = "https://openrouter.ai";
 const maximum = 40 * 1024 * 1024;
 const modelCatalog = z.object({ data: z.array(z.object({ id: z.string(), canonical_slug: z.string(),
   supported_durations: z.array(z.number()), supported_resolutions: z.array(z.string()), supported_aspect_ratios: z.array(z.string()),
@@ -63,16 +61,13 @@ export function videoCapabilities(catalog: unknown, providers: unknown, resoluti
 }
 export async function currentVideoCapabilities(studio: string, signal: AbortSignal, resolution:ClipResolution="720p") {
   try {
-    const auth = await headers(studio); const options = { headers: auth, signal, timeout: 12_000, maxRedirects: 0, maxContentLength: 2_000_000 };
-    const [catalog, providers] = await Promise.all([axios.get<unknown>(`${origin}/api/v1/videos/models`, options), axios.get<unknown>(`${origin}/api/v1/models/${HYBRID_VIDEO_MODEL}/endpoints`, options)]);
+    const auth = await headers(studio); const options = { headers: auth, signal, ...catalogLimits };
+    const [catalog, providers] = await mediaResponse(Promise.all([axios.get<unknown>(`${origin}/api/v1/videos/models`, options), axios.get<unknown>(`${origin}/api/v1/models/${HYBRID_VIDEO_MODEL}/endpoints`, options)]), signal, true);
     return videoCapabilities(catalog.data, providers.data, resolution);
-  } catch { signal.throwIfAborted(); return { quote: null, model: HYBRID_VIDEO_MODEL, missing: ["consulta al catálogo"], reason: `${HYBRID_VIDEO_MODEL}: no se pudo consultar el catálogo de capacidades. Los fotogramas quedan guardados.` }; }
-}
-
-async function headers(studio: string) {
-  const key = await providerKey(studio, "openrouter");
-  if (!key) throw new StageFailure("OPENROUTER_CONFIG", "Falta la conexión de OpenRouter.");
-  return { Authorization: `Bearer ${key}`, "X-Title": STUDIO_NAME };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof StageFailure) return { quote: null, model: HYBRID_VIDEO_MODEL, missing: [error.code], reason: error.message };
+    return { quote: null, model: HYBRID_VIDEO_MODEL, missing: ["consulta al catálogo"], reason: `${HYBRID_VIDEO_MODEL}: no se pudo consultar el catálogo de capacidades. Los fotogramas quedan guardados.` }; }
 }
 
 export async function currentVideoQuote(studio: string, signal: AbortSignal, resolution:ClipResolution="720p"): Promise<VideoQuote | null> {
@@ -81,18 +76,18 @@ export async function currentVideoQuote(studio: string, signal: AbortSignal, res
 
 export async function submitVideo(studio: string, quote: VideoQuote, prompt: string, firstFrame: Buffer, operation: string, signal: AbortSignal): Promise<VideoStatus> {
   if (Date.now() - Date.parse(quote.checkedAt) > 60_000 || quote.simulated || firstFrame.length > 3 * 1024 * 1024) throw new StageFailure("OPENROUTER_VIDEO_QUOTE", "La cotización del clip no está vigente.");
-  const response = await axios.post<unknown>(`${origin}/api/v1/videos`, { model: quote.model, prompt, duration: 5, resolution: quote.resolution, aspect_ratio: "9:16", generate_audio: false,
-    provider: { only: [quote.provider] }, frame_images: [{ type: "image_url", image_url: { url: `data:image/png;base64,${firstFrame.toString("base64")}` }, frame_type: "first_frame" }] },
-  { headers: { ...await headers(studio), "Idempotency-Key": operation }, signal, timeout: 45_000, maxRedirects: 0, maxContentLength: 200_000, maxBodyLength: 5_000_000 });
+  const response = await mediaResponse(axios.post<unknown>(`${origin}/api/v1/videos`, { model: quote.model, prompt, duration: 5, resolution: quote.resolution, aspect_ratio: "9:16", generate_audio: false,
+    provider: { only: [quote.provider], allow_fallbacks: false }, frame_images: [{ type: "image_url", image_url: { url: `data:image/png;base64,${firstFrame.toString("base64")}` }, frame_type: "first_frame" }] },
+  { headers: { ...await headers(studio), "Idempotency-Key": operation }, signal, timeout: 45_000, maxRedirects: 0, maxContentLength: 200_000, maxBodyLength: 5_000_000 }), signal);
   const result = videoStatus.parse(response.data); videoApiUrl(result.polling_url); return result;
 }
 
 export async function pollVideo(studio: string, url: string, signal: AbortSignal): Promise<VideoStatus> {
-  const response = await axios.get<unknown>(videoApiUrl(url), { headers: await headers(studio), signal, timeout: 20_000, maxRedirects: 0, maxContentLength: 200_000 });
+  const response = await mediaResponse(axios.get<unknown>(videoApiUrl(url), { headers: await headers(studio), signal, timeout: 20_000, maxRedirects: 0, maxContentLength: 200_000 }), signal);
   const result = videoStatus.parse(response.data); videoApiUrl(result.polling_url); return result;
 }
 
 export async function downloadVideo(studio: string, url: string, signal: AbortSignal): Promise<Buffer> {
-  const response = await axios.get<ArrayBuffer>(videoApiUrl(url), { headers: await headers(studio), signal, timeout: 60_000, maxRedirects: 0, responseType: "arraybuffer", maxContentLength: maximum });
+  const response = await mediaResponse(axios.get<ArrayBuffer>(videoApiUrl(url), { headers: await headers(studio), signal, timeout: 60_000, maxRedirects: 0, responseType: "arraybuffer", maxContentLength: maximum }), signal);
   return Buffer.from(response.data);
 }

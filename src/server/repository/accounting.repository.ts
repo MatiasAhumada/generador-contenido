@@ -25,7 +25,7 @@ const knownUsd = z.object({ usd: usdInput.nullish() }).loose();
 
 export async function getTariff(database: Database, studioId: string): Promise<JsonObject> {
   const record = await database.studioTariff.findUnique({ where: { studioId } });
-  return asJsonObject(record?.data ?? { moneda: "USD", tts: { proveedor: "cartesia", usd_por_caracter: null } });
+  return asJsonObject(record?.data ?? { moneda: "USD", tts: { proveedor: "openrouter", usd_por_caracter: null } });
 }
 
 export async function setTariff(studioId: string, input: unknown) {
@@ -66,9 +66,9 @@ export async function assertReviewedOperations(database: Database, projectId: st
   if (unknown) throw NEEDS_REVIEW;
 }
 
-export async function reserveOperation(claim: JobClaim, key: string, rate: string, characters: number, simulated: boolean, model: string) {
+export async function reserveOperation(claim: JobClaim, key: string, rate: string, characters: number, simulated: boolean, model: string, provider: "openrouter" | "cartesia" = "cartesia") {
   return reserveCostOperation(claim, key, voiceCost(rate, characters), simulated,
-    { provider: "cartesia", model, step: "voz", unit: key, characters });
+    { provider, model, step: "voz", unit: key, characters });
 }
 
 export async function reserveCostOperation(claim: JobClaim, key: string, amount: string, simulated: boolean, metadata: CostOperationMetadata) {
@@ -103,9 +103,9 @@ export async function reserveCostOperation(claim: JobClaim, key: string, amount:
 }
 
 export async function finishOperation(
-  claim: JobClaim, key: string, model: string, characters: number, simulated: boolean, receipt: JsonObject,
+  claim: JobClaim, key: string, model: string, characters: number, simulated: boolean, receipt: JsonObject, provider: "openrouter" | "cartesia" = "cartesia",
 ): Promise<void> {
-  return finishCostOperation(claim, key, { model, characters, simulated, receipt, provider: "cartesia", step: "voz", unit: key });
+  return finishCostOperation(claim, key, { model, characters, simulated, receipt, provider, step: "voz", unit: key });
 }
 
 export async function recordOperationReceipt(claim: JobClaim, key: string, receipt: JsonObject): Promise<void> {

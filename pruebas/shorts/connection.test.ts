@@ -71,12 +71,12 @@ test("la configuración real incompleta bloquea generar; las claves del servidor
   const disconnected = { conectado: false, modelos: [], plan: null, login: null, error: null };
   const missing = completeShortSetup({ simulado: false, codex: disconnected, cartesia: false, openrouter: false, almacen: false });
   assert.equal(missing.listo, false);
-  assert.deepEqual(missing.pendientes.map((entry) => entry.id), ["codex", "cartesia", "openrouter", "almacen"]);
+  assert.deepEqual(missing.pendientes.map((entry) => entry.id), ["codex", "openrouter", "almacen"]);
   assert.throws(() => chooseShortModel(missing, {}), /Antes de generar falta/);
   const connected = { ...disconnected, conectado: true, modelos: [{ model: "gpt-6.2-sol", displayName: "Sol", description: "", defaultReasoningEffort: "ultra", isDefault: true,
     supportedReasoningEfforts: [{ reasoningEffort: "ultra", description: "" }] }] };
-  const ready = completeShortSetup({ simulado: false, codex: connected, cartesia: true, openrouter: true, almacen: false });
-  assert.equal(ready.listo, true, "Con las tres conexiones listas no se necesita configurar una tarifa.");
+  const ready = completeShortSetup({ simulado: false, codex: connected, cartesia: false, openrouter: true, almacen: false });
+  assert.equal(ready.listo, true, "Con las dos conexiones listas no se necesita configurar una tarifa.");
   assert.equal(completeShortSetup(ready, true).listo, false, "Las claves cifradas requieren el almacén aunque estén guardadas.");
   assert.deepEqual(chooseShortModel(ready, {}), { modelo: "gpt-6.2-sol", esfuerzo: "ultra" });
   assert.throws(() => chooseShortModel(ready, { esfuerzo: "low" }), /no está disponible/);

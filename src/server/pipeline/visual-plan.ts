@@ -9,7 +9,7 @@ import { cameraMovement, cameraWindow, cardSchema, composition, graphicsOptions,
   type CameraMovement, type Composition, type Scene } from "@/server/domain/visual";
 import type { ProjectDetails } from "@/server/repository/project.repository";
 import { StageFailure } from "@/server/errors/job-errors";
-import { wordMark } from "@/server/providers/cartesia";
+import { wordMark } from "@/server/domain/pcm";
 import { readBlob } from "@/server/storage/media";
 import { projectArtifact, stepOutputs, stepParams } from "./context";
 import { moodboardByKey } from "@/server/repository/moodboard.repository";

@@ -21,7 +21,8 @@ export function quoteTotals(images:{refs:number;pending:boolean}[],clips:number,
  const imageTotal=pending.reduce((sum,s)=>sum+usdMicros((s.refs?one:zero)!),0n);const videoTotal=usdMicros(clip)*BigInt(clips);const total=imageTotal+videoTotal;
  return {imagesUsd:decimalUsd(imageTotal),clipsUsd:decimalUsd(videoTotal),totalUsd:decimalUsd(total),fits:total<=usdMicros(available)};
 }
-export interface QuoteTransport{image:typeof referenceImageQuote;video:typeof currentVideoCapabilities}
+import type { QuoteTransport } from "@/interfaces/media.interface";
+export type { QuoteTransport };
 const live:QuoteTransport={image:referenceImageQuote,video:currentVideoCapabilities};
 // GET-only catalogs and private reads: no generation, reservation, job, or project mutation.
 export async function editorialTotalQuote(studio:string,pid:string,transport:QuoteTransport=live,resolutionOverride?:ClipResolution){

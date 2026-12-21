@@ -1,4 +1,4 @@
-import { SAMPLE_RATE } from "@/server/providers/cartesia";
+import { SAMPLE_RATE } from "@/server/domain/pcm";
 import type { ShortPlan } from "@/interfaces/short.interface";
 import { encodeWav } from "./audio";
 

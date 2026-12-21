@@ -22,7 +22,7 @@ import { asJsonObject } from "@/server/domain/json";
 import { getProject } from "@/server/services/project.service";
 import { assembleVoice, type SpeechContext } from "@/server/pipeline/audio";
 import { voiceOptions } from "@/server/pipeline/text";
-import { SAMPLE_RATE } from "@/server/providers/cartesia";
+import { SAMPLE_RATE } from "@/server/domain/pcm";
 
 test("un guion largo conserva la última frase y amplía el montaje cuando hace falta", { timeout: 60_000 }, async () => {
   const text = "Primero se detectan las dos reservas. Después el barbero revisa la agenda. Por último les ofrece un nuevo horario.";
@@ -35,7 +35,6 @@ test("un guion largo conserva la última frase y amplía el montaje cuando hace 
   assert.ok((result.outputs.avisos_audio as string[]).some(message => message.includes("amplió")));
 });
 
-// Disposable local database, synthetic Cartesia/Codex, and local FFmpeg only.
 test("idea de barbería → proyecto → caricatura animada y MP4 sin servicios pagos", { timeout: 300_000 }, async () => {
   const previous = { ...process.env }; const root = await mkdtemp(join(tmpdir(), "delta-auto-short-"));
   const url = new URL(readDatabaseUrl(process.env.DATABASE_URL)); assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
@@ -47,13 +46,13 @@ test("idea de barbería → proyecto → caricatura animada y MP4 sin servicios 
     for (const entry of (await readdir("prisma/migrations", { withFileTypes: true })).filter(row => row.isDirectory()).sort((a,b) => a.name.localeCompare(b.name))) await schema.query(await readFile(join("prisma/migrations", entry.name, "migration.sql"), "utf8"));
     Object.assign(process.env, { DATABASE_URL: url.href, STUDIO_PROVIDER_MODE: "fixture", STUDIO_MEDIA_ROOT: join(root, "media"), STUDIO_EXPORT_ROOT: join(root, "exports"), STUDIO_DIAGNOSTIC_ROOT: join(root, "diagnostics"), STUDIO_SECRET_KEY: randomBytes(32).toString("base64"), STUDIO_PROVIDER_ACCOUNTS: "{}", STUDIO_FIXTURE_DELAY_MS: "0", R2_ENDPOINT: "", R2_ACCESS_KEY_ID: "", R2_SECRET_ACCESS_KEY: "", R2_BUCKET_NAME: "" });
     const d = getPrisma(); const user = await d.user.create({data:{username:"automatic-fixture",passwordHash:await hashPassword("fixture-only"),studio:{create:{}}},include:{studio:true}}); const studio = user.studio!.id;
-    await editProviderKeys(studio, { cartesia:"fixture-only" }); await changeShortSetup(studio,{accion:"completar_simulacion"},new AbortController().signal);
-    const setup = await shortSetup(studio); assert.equal(setup.listo,true); assert.equal(setup.openrouter,false);
+    await editProviderKeys(studio, { openrouter:"fixture-only" }); await changeShortSetup(studio,{accion:"completar_simulacion"},new AbortController().signal);
+    const setup = await shortSetup(studio); assert.equal(setup.listo,true); assert.equal(setup.openrouter,true);
     const idea = "En una barbería dos clientes reservaron el mismo turno y el barbero debe resolverlo";
-    const automatic = await selectAutomaticVoice(studio, idea); const manual = await selectAutomaticVoice(studio, idea, {modo:"manual",id:"22222222-2222-4222-8222-222222222222"});
-    assert.equal(automatic.voz_nombre,"Micaela"); assert.equal(manual.voz_nombre,"Felipe"); assert.notEqual(manual.modo,automatic.modo);
-    const createdShort = await createShort(studio,{idea,duracion:30,estilo:"comic",flujo_idea_v2:true,voz:{modo:"automatica"}});
-    const pid=createdShort.proyecto.id; const initial=await findProject(studio,pid); assert.ok(initial); assert.equal(asJsonObject(initial.config).flujo_idea_v2,true); assert.equal(asJsonObject(initial.config).voz_automatica && asJsonObject(asJsonObject(initial.config).voz_automatica).voz_id,automatic.voz_id);
+    const automatic = await selectAutomaticVoice(); const manual = await selectAutomaticVoice({modo:"manual",id:"george"});
+    assert.equal(automatic.voz_nombre,"sarah"); assert.equal(manual.voz_nombre,"george"); assert.notEqual(manual.modo,automatic.modo);
+    const createdShort = await createShort(studio,{idea,duracion:30,estilo:"3d",flujo_idea_v2:true,voz:{modo:"automatica"}});
+    const pid=createdShort.proyecto.id; const initial=await findProject(studio,pid); assert.ok(initial); assert.equal(asJsonObject(initial.config).flujo_idea_v2,true); assert.equal(asJsonObject(initial.config).voz_automatica && asJsonObject(asJsonObject(initial.config).voz_automatica).voz_openrouter,automatic.voz_openrouter);
     assert.equal(asJsonObject(initial.config).motor_3d,true);
     // This legacy full-pipeline regression remains 2D; the focused 3D sample tests the new engine without a 30 s render.
     await saveProjectFields(d,initial.id,{config:{...asJsonObject(initial.config),motor_3d:false}});
@@ -66,7 +65,7 @@ test("idea de barbería → proyecto → caricatura animada y MP4 sin servicios 
     const project=await findProject(studio,pid); assert.ok(project); const script=asJsonObject(project.steps.find(step=>step.key==="guion")?.outputs); const assets=asJsonObject(project.steps.find(step=>step.key==="assets")?.outputs); const voice=asJsonObject(project.steps.find(step=>step.key==="voz")?.outputs);
     assert.equal(asJsonObject(script.direccion_automatica).escenas && (asJsonObject(script.direccion_automatica).escenas as unknown[]).length,4);
     assert.equal((assets.escenas as unknown[]).length,4); assert.ok((assets.escenas as {animacion:{elenco:unknown[]}}[]).every(scene=>scene.animacion.elenco.length===3));
-    assert.equal(asJsonObject(voice.controles).voz_id,automatic.voz_id); assert.ok(Number(voice.duracion)>=29.99);
+    assert.equal(asJsonObject(voice.controles).voz_openrouter,automatic.voz_openrouter); assert.ok(Number(voice.duracion)>=29.99);
     const result=await getProject(studio,pid); assert.equal(result.video.estado,"disponible"); assert.equal((await d.costEvent.count({where:{simulated:false}})),0);
     console.log(`AUTOMATIC_SHORT_OK: project=${pid} scenes=4 voice=${automatic.voz_nombre} duration=${voice.duracion} video=${result.video.estado}`);
   } finally {

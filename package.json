@@ -9,6 +9,7 @@
   },
   "scripts": {
     "codex:benchmark": "node --import tsx src/server/cli/codex-benchmark.ts",
+    "test:media": "node --import tsx --test pruebas/shorts/openrouter-speech-catalog.test.ts pruebas/shorts/short-voice-selection.test.ts pruebas/shorts/connection.test.ts pruebas/fase3/cartesia.test.ts",
     "test:codex": "node --import tsx --test pruebas/shorts/codex-benchmark.test.ts pruebas/shorts/connection.test.ts pruebas/shorts/production-plan.test.ts",
     "dev": "node --import tsx src/server/worker/dev.ts",
     "dev:web": "next dev --webpack --hostname 127.0.0.1",

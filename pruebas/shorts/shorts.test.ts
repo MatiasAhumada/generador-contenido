@@ -9,7 +9,7 @@ import { shortRequestSchema } from "@/schemas/short.schema";
 import { encodeWav, wavPcm } from "@/server/pipeline/audio";
 import { fitShortAudio } from "@/server/pipeline/short-audio";
 import { shortMusic } from "@/server/pipeline/short-music";
-import { durationFor, SAMPLE_RATE } from "@/server/providers/cartesia";
+import { durationFor, SAMPLE_RATE } from "@/server/domain/pcm";
 import { codexJson } from "@/server/providers/codex";
 
 test("los presets respetan 30/45/60 segundos, escenas de 5 s y distinguen investigación simulada", () => {

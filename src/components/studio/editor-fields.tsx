@@ -3,20 +3,20 @@
 import { EditorialDirectionEditor } from "./editorial-direction-editor";
 import { OpenRouterVoiceEditor } from "./openrouter-voice-editor";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { AudioLines, FileText, Play, Save } from "lucide-react";
+import { AudioLines, FileText, Save } from "lucide-react";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input, Textarea } from "@/components/ui/input";
 import { Alert, Badge, Empty, Spinner } from "@/components/ui/feedback";
-import { EDITOR_LIMITS, EFFORT_OPTIONS, FORMAT_OPTIONS, SPEED_OPTIONS } from "@/constants/editor.constant";
+import { EDITOR_LIMITS, EFFORT_OPTIONS, FORMAT_OPTIONS } from "@/constants/editor.constant";
 import { PROJECT_FORM_LIMITS } from "@/constants/project.constant";
 import { useEditorValidation } from "@/hooks/use-editor-validation";
 import type { EditorActions } from "@/interfaces/editor.interface";
-import { briefFields, materialFields, narrationBlock, rewriteFields, scriptFields, voiceFields } from "@/schemas/editor.schema";
+import { briefFields, materialFields, narrationBlock, rewriteFields, scriptFields } from "@/schemas/editor.schema";
 import { EditorCheckbox, EditorDisclosure, EditorFeedback, EditorSelect } from "./editor-controls";
-import { apiMessage, idPath, localMedia, readApi, type StudioStep } from "./api";
+import { idPath, localMedia, type StudioStep } from "./api";
 
 export type { EditorActions } from "@/interfaces/editor.interface";
 export function valueText(value: unknown, fallback = "") { return z.string().safeParse(value).data ?? fallback; }
@@ -73,7 +73,6 @@ export function MaterialEditor({ source, brief, actions }: { source: StudioStep;
 
 const blocksSchema = z.array(z.object({ id: z.string(), texto: z.string() }));
 const sectionsSchema = z.array(z.object({ id: z.string(), bloques: z.array(z.string()).optional(), duracion: z.number().optional() }));
-const voicesSchema = z.object({ voces: z.array(z.object({ id: z.string(), nombre: z.string(), idioma: z.string().optional() })) });
 
 function blockText(step: StudioStep, block: { id: string; texto: string }): string {
   const list = blocksSchema.safeParse(step.params.bloques).data;
@@ -139,65 +138,19 @@ export function ScriptEditor({ step, actions }: { step: StudioStep; actions: Edi
   </div>;
 }
 
-function CartesiaVoiceEditor({ voice, revision, actions }: { voice: StudioStep; revision: StudioStep; actions: EditorActions }) {
-  const [selection, setSelection] = useState(valueText(voice.params.voz_id));
-  const [catalog, setCatalog] = useState<z.output<typeof voicesSchema>["voces"]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [sample, setSample] = useState("");
-  const [speed, setSpeed] = useState(valueText(voice.params.velocidad, "normal"));
-  const [sampleError, setSampleError] = useState("");
-  const validation = useEditorValidation();
+export function VoiceEditor({ voice, revision, actions }: { voice: StudioStep; revision: StudioStep; actions: EditorActions }) {
+  const historical = voice.params.proveedor !== "openrouter";
   const audio = localMedia.safeParse(revision.salidas.pista).data ?? localMedia.safeParse(voice.salidas.pista).data;
   const sections = sectionsSchema.safeParse(voice.salidas.secciones).data ?? [];
-  async function loadCatalog() {
-    setLoading(true); setError("");
-    try { const result = await readApi("/api/voces", voicesSchema); setCatalog(result.voces); if (!result.voces.length) setError("El catálogo está vacío."); }
-    catch (failure) { setError(apiMessage(failure)); }
-    finally { setLoading(false); }
-  }
-  function parameters(form: HTMLFormElement | null) {
-    const fields = validation.validate(voiceFields, { voz_id: selection, velocidad: speed }, form);
-    if (!fields) return;
-    return { ...(fields.voz_id && { voz_id: fields.voz_id }), velocidad: fields.velocidad };
-  }
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = parameters(event.currentTarget);
-    if (fields) void actions.save("pasos/voz/params", { params: fields }, "Voz guardada.");
-  }
-  function preview(form: HTMLFormElement | null) {
-    const fields = parameters(form);
-    if (!fields) return;
-    setSampleError("");
-    if (sample.trim().length > EDITOR_LIMITS.sample) { setSampleError("La muestra admite hasta 900 caracteres."); return; }
-    void actions.run("voz/previsualizar", { params: fields, ...(sample.trim() && { texto: sample.trim() }) });
-  }
   return <div className="editor-section-grid">
     <EditorPanel title="Narración del proyecto" description="El audio y sus secciones aparecen cuando generás la etapa de voz.">
+      {historical && <Alert tone="info">Voz histórica de Cartesia · {valueText(voice.params.voz_id, "predeterminada")}. Guardá una voz de OpenRouter antes de generar otra narración.</Alert>}
       {(z.array(z.string()).safeParse(voice.salidas.avisos_audio).data ?? []).map((notice, index) => <Alert key={index} tone="info">{notice}</Alert>)}
       {audio && voice.estado === "obsoleto" && <Alert tone="info">Esta narración corresponde a una versión anterior. Generá la etapa para actualizarla.</Alert>}
       {audio ? <div className="flex flex-col gap-6"><audio controls preload="metadata" src={audio} aria-label="Narración del proyecto" className="w-full min-w-0" />
-        {sections.map((section, index) => <div key={section.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-4"><div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium">Sección {index + 1}</span>{section.bloques && <Badge>{section.bloques.length} bloques</Badge>}</div><Button type="button" variant="outline" size="sm" disabled={actions.busy} onClick={() => void actions.run(`voz/secciones/${idPath(section.id)}/regrabar`)}>Regrabar sección</Button></div>)}
+        {!historical && sections.map((section, index) => <div key={section.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-4"><div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium">Sección {index + 1}</span>{section.bloques && <Badge>{section.bloques.length} bloques</Badge>}</div><Button type="button" variant="outline" size="sm" disabled={actions.busy} onClick={() => void actions.run(`voz/secciones/${idPath(section.id)}/regrabar`)}>Regrabar sección</Button></div>)}
       </div> : <Empty icon={<AudioLines />} title="Narración pendiente" hint="Generá la etapa de voz para escuchar la narración completa." />}
     </EditorPanel>
-    <EditorPanel title="Configuración de voz" description="Elegí la voz, su velocidad y una muestra para escuchar.">
-      <form noValidate onSubmit={save} onChange={validation.clear}><FieldGroup className="gap-6">
-        <Field data-invalid={Boolean(validation.errors.voz_id)}><FieldLabel htmlFor="voice-id">ID de voz</FieldLabel><Input id="voice-id" maxLength={EDITOR_LIMITS.voiceId} value={selection} disabled={actions.busy} onChange={(event) => setSelection(event.target.value)} aria-invalid={Boolean(validation.errors.voz_id)} aria-describedby="voice-id-error voice-id-hint" /><FieldDescription id="voice-id-hint">Podés consultar el catálogo o usar un ID conocido.</FieldDescription><FieldError id="voice-id-error">{validation.errors.voz_id}</FieldError></Field>
-        <Field><FieldLabel htmlFor="voice-speed">Velocidad</FieldLabel><EditorSelect id="voice-speed" value={speed} onValueChange={setSpeed} options={SPEED_OPTIONS} disabled={actions.busy} /></Field>
-        {catalog.length > 0 && <Field><FieldLabel htmlFor="voice-catalog">Voces disponibles</FieldLabel><EditorSelect id="voice-catalog" value={selection} onValueChange={setSelection} options={catalog.map((entry) => ({ value: entry.id, label: `${entry.nombre} · ${entry.idioma ?? ""}` }))} disabled={actions.busy} /></Field>}
-        {error && <Alert>{error}</Alert>}
-        <Button type="button" variant="outline" disabled={loading || actions.busy} onClick={() => void loadCatalog()}>{loading && <Spinner />}Consultar catálogo</Button>
-        <EditorFeedback actions={actions} path="pasos/voz/params" />
-        <div><SaveButton busy={actions.busy} pending={actions.saving === "pasos/voz/params"}>Guardar voz</SaveButton></div>
-        <EditorDisclosure title="Escuchar una muestra"><FieldGroup>
-          <Field><FieldLabel htmlFor="voice-sample">Texto de muestra</FieldLabel><Textarea id="voice-sample" maxLength={EDITOR_LIMITS.sample} placeholder="Opcional" value={sample} disabled={actions.busy} onChange={(event) => setSample(event.target.value)} /></Field>
-          {sampleError && <Alert>{sampleError}</Alert>}
-          <div><Button type="button" variant="outline" disabled={actions.busy} onClick={(event) => preview(event.currentTarget.form)}><Play data-icon="inline-start" />Generar muestra</Button></div>
-        </FieldGroup></EditorDisclosure>
-      </FieldGroup></form>
-    </EditorPanel>
+    <OpenRouterVoiceEditor voice={voice} actions={actions} />
   </div>;
 }
-
-export function VoiceEditor(props: {voice:StudioStep;revision:StudioStep;actions:EditorActions}) { return props.voice.params.proveedor === "openrouter" ? <><OpenRouterVoiceEditor voice={props.voice} actions={props.actions}/>{localMedia.safeParse(props.revision.salidas.pista ?? props.voice.salidas.pista).success && <audio controls src={String(props.revision.salidas.pista ?? props.voice.salidas.pista)} aria-label="Narración del proyecto"/>}</> : <CartesiaVoiceEditor {...props}/>; }

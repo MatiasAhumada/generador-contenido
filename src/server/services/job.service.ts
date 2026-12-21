@@ -184,7 +184,7 @@ async function planDetails(database: Database, studioId: string, project: Projec
   if (command.opciones.preview?.voz_id) effectiveVoice.voz_id = command.opciones.preview.voz_id;
   const model = command.tipo === "cast-frame" ? { model: "gpt-6-luna", effort: "medium" } : selectModel(snapshot(plan.signed.get("guion")?.params ?? {}).json, command.opciones.adjustment);
   const usesVoice = plan.steps.includes("voz") && command.tipo !== "voice-design";
-  if (hybrid && usesVoice && mode !== "fixture" && effectiveVoice.proveedor === "cartesia" && !effectiveVoice.voz_id) throw new ApiError(400, "CARTESIA_VOICE_REQUIRED", "Guardá tu voz elegida en el proyecto antes de generar. El modo híbrido no la sustituye por una voz genérica.");
+  if (usesVoice && mode !== "fixture" && effectiveVoice.proveedor === "cartesia") throw new ApiError(409, "OPENROUTER_VOICE_REQUIRED", "Seleccioná una voz de OpenRouter antes de regenerar el audio histórico.");
   let usesCodex = command.tipo === "cast-frame" || (hybrid && plan.steps.includes("assets") && Boolean(visualParams.referencia_huella || visualParams.elenco_huella)) || command.tipo === "voice-design" || command.tipo === "rewrite" ||
     command.tipo === "style-guide" || command.tipo === "catalog-design" ||
     (command.tipo === "visual-proposal" && command.opciones.visual?.tipo !== "conservacion") ||

@@ -1,3 +1,4 @@
+import type { VideoCapability } from "@/interfaces/media.interface";
 import { editorialClipResolution } from "@/server/domain/editorial-video";
 import axios from "axios";
 import { execFile } from "node:child_process";
@@ -22,9 +23,7 @@ import { renderMotionClip } from "./motion-render";
 import { visualHash } from "./visual-plan";
 const recovered = z.object({ checksum: z.string().regex(/^[a-f0-9]{64}$/), bytes: z.string(), costo_confirmado: z.boolean().optional() });
 const savedSubmission = z.object({ quote: videoQuote, external: videoStatus.optional(), submitted: z.literal(true) });
-export interface ClipTransport {
-  capabilities?: typeof currentVideoCapabilities;
-  quote: typeof currentVideoQuote; submit: typeof submitVideo; poll: typeof pollVideo; download: typeof downloadVideo;
+export interface ClipTransport extends VideoCapability {
   pause: (signal: AbortSignal) => Promise<void>;
 }
 const liveTransport: ClipTransport = { capabilities: currentVideoCapabilities, quote: currentVideoQuote, submit: submitVideo, poll: pollVideo, download: downloadVideo,
@@ -146,7 +145,7 @@ export async function hybridClip(context: StageContext, direction: HybridDirecti
     if (axios.isAxiosError(error) && error.response?.status === 402) throw new StageFailure("OPENROUTER_BALANCE", "OpenRouter indicó saldo insuficiente. Revisá tu cuenta; no se reenvió la solicitud.");
     if (axios.isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) throw new StageFailure("OPENROUTER_AUTH", "OpenRouter rechazó la credencial o el acceso al modelo de video.");
     if (axios.isAxiosError(error) && error.response?.status === 429) throw new StageFailure("OPENROUTER_RATE_LIMIT", "OpenRouter limitó temporalmente las solicitudes de video.");
-    if (error instanceof StageFailure && /LEASE|PROJECT/.test(error.code)) throw error;
+    if (error instanceof StageFailure && /LEASE|PROJECT|^OPENROUTER_/.test(error.code)) throw error;
     return { reason: "No se confirmó la entrega del clip. Se conservó la reserva y se usó 2D, sin reenviar la operación." };
   }
 }

@@ -1,12 +1,11 @@
 import type { CodexModel, ConnectionSetup, GenerationChoice } from "@/interfaces/connection.interface";
 import { ApiError } from "@/server/errors/api-error";
 
-export function completeShortSetup(state: Omit<ConnectionSetup, "listo" | "pendientes">, encryptedKeys = false, requireOpenRouter = true, requireCartesia = true): ConnectionSetup {
+export function completeShortSetup(state: Omit<ConnectionSetup, "listo" | "pendientes">, encryptedKeys = false): ConnectionSetup {
   const missing = [];
   if (!state.codex.conectado) missing.push({ id: "codex", nombre: "Conectar tu cuenta de ChatGPT con Codex" });
-  if (requireCartesia && !state.cartesia) missing.push({ id: "cartesia", nombre: "Guardar la clave de Cartesia" });
-  if (requireOpenRouter && !state.openrouter) missing.push({ id: "openrouter", nombre: "Guardar la clave de OpenRouter" });
-  if (!state.almacen && !state.simulado && (!state.cartesia || (requireOpenRouter && !state.openrouter) || encryptedKeys)) missing.push({ id: "almacen", nombre: "Configurar STUDIO_SECRET_KEY en el servidor para guardar y abrir claves cifradas" });
+  if (!state.openrouter) missing.push({ id: "openrouter", nombre: "Guardar la clave de OpenRouter" });
+  if (!state.almacen && !state.simulado && (!state.openrouter || encryptedKeys)) missing.push({ id: "almacen", nombre: "Configurar STUDIO_SECRET_KEY en el servidor para guardar y abrir claves cifradas" });
   if (state.codex.conectado && !state.codex.modelos.length) missing.push({ id: "modelos", nombre: "Actualizar el catálogo de modelos de Codex" });
   return { ...state, listo: !missing.length, pendientes: missing };
 }

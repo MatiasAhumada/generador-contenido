@@ -1,3 +1,4 @@
+import { defaultVoice, speechModel } from "@/schemas/speech.schema";
 import { z } from "zod";
 import { asJsonObject, type JsonObject } from "@/server/domain/json";
 import { effortSchema, languageCode, modelSchema, voiceId } from "@/server/domain/job";
@@ -29,15 +30,22 @@ export const briefOptions = z.object({
   hueco_minimo: z.number().min(0).max(10).optional().default(0),
   voz_id: voiceId.optional(),
 });
-export const voiceOptions = z.object({
-  proveedor: z.enum(["cartesia", "openrouter"]).default("cartesia"),
-  modelo_openrouter: z.enum(["elevenlabs/eleven-v4-turbo", "elevenlabs/eleven-v4"]).optional(),
+export const voiceOptions = z.preprocess((raw) => {
+  const input = z.record(z.string(), z.unknown()).safeParse(raw);
+  if (!input.success) return raw;
+  const voice = input.data;
+  if (voice.proveedor) return voice;
+  if (voice.voz_id || voice.modelo) return { ...voice, proveedor: "cartesia" };
+  return { ...defaultVoice, ...voice };
+}, z.object({
+  proveedor: z.enum(["cartesia", "openrouter"]),
+  modelo_openrouter: speechModel.optional(),
   voz_openrouter: z.string().min(1).max(128).optional(),
   modelo: z.string().regex(/^sonic(?:[-.][a-z0-9]+)*$/).max(64).optional().default("sonic-3.5"),
   voz_id: voiceId.optional(), idioma: languageCode.optional().default("es"), velocidad: speeds.optional().default("normal"),
   hueco_minimo: z.number().min(0).max(10).optional().default(1),
   emociones: z.array(z.string().regex(/^[a-z]+(?::[a-z]+)?$/)).max(10).optional().default([]),
-});
+}));
 export type VoiceOptions = z.output<typeof voiceOptions>;
 const blockId = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/);
 export const blockSchema = z.object({

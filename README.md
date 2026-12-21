@@ -51,13 +51,13 @@ mantiene la IA simulada para web y worker, con datos y login reales.
 
 La pantalla inicial tiene una barra superior de tema y cierre de sesión,
 el recuadro de la idea y la colección de videos debajo. Los botones de
-Codex, Cartesia y OpenRouter abren modales; no hay formularios de conexión
+Codex y OpenRouter abren modales; no hay formularios de conexión
 ocupando la landing. La idea y sus selectores se habilitan al completar
-las tres conexiones. Cartesia y OpenRouter solo necesitan su API key;
-no se configuran tarifas ni presupuestos.
+las dos conexiones. OpenRouter usa una única API key para imagen, voz y video.
+No se configuran tarifas ni presupuestos.
 
 Para usar proveedores reales, configurá `STUDIO_PROVIDER_MODE=live`.
-Desde los botones guardá las claves de OpenRouter y Cartesia y presioná
+Desde los botones guardá la clave de OpenRouter y presioná
 **Iniciar sesión en Codex**. Se abre el acceso oficial de ChatGPT en otra
 ventana; al completarlo, el estudio detecta la sesión y cierra esa ventana.
 Si el navegador bloquea la apertura, el modal ofrece **Continuar en ChatGPT**.
@@ -85,7 +85,7 @@ de cámaras está en [Reutilizar guion validado](docs/REUTILIZAR-GUION-VALIDADO.
 La sesión se guarda
 en un directorio privado del estudio; no se copia la sesión de este chat.
 Después verificá los proveedores en Ajustes y reiniciá web y worker si
-cambiaste variables de entorno. OpenRouter y Cartesia tienen sus propios
+cambiaste variables de entorno. OpenRouter tiene sus propios
 costos; Codex conserva los límites y modelos de tu plan.
 
 El servidor necesita Codex instalado. Para cifrar las claves usa

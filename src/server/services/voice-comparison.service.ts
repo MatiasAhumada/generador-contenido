@@ -4,8 +4,9 @@ import { join, resolve } from "node:path";
 import { ApiError } from "@/server/errors/api-error";
 import { providerMode } from "@/server/config/worker";
 import { encodeWav } from "@/server/pipeline/audio";
-import { durationFor, SAMPLE_RATE } from "@/server/providers/cartesia";
-import { speechModel, synthesizeOpenRouterSpeech, openRouterSpeechVoices } from "@/server/providers/openrouter-speech";
+import { durationFor, SAMPLE_RATE } from "@/server/domain/pcm";
+import { speechModel, speech } from "@/server/providers/openrouter-speech";
+import { speechVoices } from "./speech-catalog.service";
 import { providerKey } from "@/server/services/provider.service";
 import { streamFile } from "@/server/storage/media";
 
@@ -33,11 +34,11 @@ export async function prepareVoiceComparison(studio: string, rawModel: string) {
     const simulated = providerMode() === "fixture";
     if (!simulated) {
       if (!await providerKey(studio, "openrouter")) throw new ApiError(409, "OPENROUTER_CONFIG", "Conectá OpenRouter antes de pedir una muestra de voz.");
-      if (!(await openRouterSpeechVoices(model)).includes("sarah")) throw new ApiError(409, "OPENROUTER_VOICE_UNAVAILABLE", "La voz de la muestra no figura en el catálogo actual.");
+      if (!(await speechVoices(model)).includes("sarah")) throw new ApiError(409, "OPENROUTER_VOICE_UNAVAILABLE", "La voz de la muestra no figura en el catálogo actual.");
     }
     try { await writeFile(file.marker, new Date().toISOString(), { flag: "wx" }); }
     catch { throw new ApiError(409, "VOICE_COMPARISON_ATTEMPTED", "Esta muestra ya se intentó. Revisá el resultado antes de solicitar otro cargo."); }
-    const reply = simulated ? { pcm: Buffer.alloc(SAMPLE_RATE * 2 * 8) } : await synthesizeOpenRouterSpeech(studio, { text: COMPARISON_TEXT, model, voice: "sarah" }, AbortSignal.timeout(120_000));
+    const reply = simulated ? { pcm: Buffer.alloc(SAMPLE_RATE * 2 * 8) } : await speech.synthesize(studio, { text: COMPARISON_TEXT, model, voice: "sarah" }, AbortSignal.timeout(120_000));
     await writeFile(file.audio, encodeWav(reply.pcm), { flag: "wx" });
     return { url, duracion: durationFor(reply.pcm), estimado_usd: estimate, simulado: simulated };
   })().finally(() => inFlight.delete(file.audio));

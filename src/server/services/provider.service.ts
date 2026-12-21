@@ -11,9 +11,7 @@ const secretValue = z.string().trim().min(1).max(1000).regex(/^[!-~]+$/);
 const update = z.union([secretValue, z.null(), z.object({ clave: secretValue.nullable() }).strict()]);
 const secretInput = z.object({ cartesia: update.optional(), openrouter: update.optional(),
   jamendo: update.optional(), freesound: update.optional() }).strict();
-const endpoints: Record<Provider, string> = { cartesia: "https://api.cartesia.ai/voices?limit=1",
-  openrouter: "https://openrouter.ai/api/v1/key", jamendo: "https://api.jamendo.com/v3.0/tracks/",
-  freesound: "https://freesound.org/apiv2/me/" };
+const keyEndpoint = "https://openrouter.ai/api/v1/key";
 
 function fromEnvironment(studioId: string): Record<Provider, string | undefined> {
   const source = studioProviders(studioId);
@@ -51,18 +49,13 @@ export async function editProviderKeys(studioId: string, input: unknown) {
 export async function checkProviders(studioId: string, signal: AbortSignal) {
   const fixture = providerMode() === "fixture";
   const status = await providerStatus(studioId);
-  return Promise.all(providers.map(async (proveedor) => {
+  return Promise.all(providers.filter(provider => provider === "openrouter").map(async (proveedor) => {
     if (!status[proveedor]?.puesta) return { proveedor, estado: "sin_clave", simulado: fixture };
     try {
       const key = await providerKey(studioId, proveedor);
       if (!key) return { proveedor, estado: "sin_clave", simulado: fixture };
       if (fixture) return { proveedor, estado: "ok", simulado: true };
-      const headers: Record<string, string> = {};
-      if (proveedor === "cartesia") { headers["Cartesia-Version"] = "2026-08-14"; headers.Authorization = `Bearer ${key}`; }
-      if (proveedor === "openrouter") headers.Authorization = `Bearer ${key}`;
-      if (proveedor === "freesound") headers.Authorization = `Token ${key}`;
-      const params = proveedor === "jamendo" ? { client_id: key, format: "json", limit: 1 } : undefined;
-      const response = await axios.get(endpoints[proveedor], { headers, params, maxRedirects: 0, timeout: 8000, signal,
+      const response = await axios.get(keyEndpoint, { headers: { Authorization: `Bearer ${key}` }, maxRedirects: 0, timeout: 8000, signal,
         maxContentLength: 100_000, validateStatus: () => true });
       let estado = "error";
       if (response.status === 200) estado = "ok";

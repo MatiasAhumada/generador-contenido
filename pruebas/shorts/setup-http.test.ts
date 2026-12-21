@@ -25,13 +25,13 @@ test("inicio único: conexiones privadas, CSRF, claves ocultas y modelo/esfuerzo
   await client.post("/api/shorts/setup", { accion: "completar_simulacion" }, { headers: admin });
   assert.ok((await read(admin)).codex.conectado);
   assert.equal((await read(bob)).codex.conectado, foreign.codex.conectado);
-  for (const provider of ["cartesia", "openrouter"]) {
+  for (const provider of ["openrouter"]) {
     const secret = `fixture-ui-${provider}-not-a-real-key`;
     const saved = await client.post("/api/shorts/setup", { accion: "clave", proveedor: provider, clave: secret }, { headers: admin });
     assert.equal(saved.status, 200, JSON.stringify(saved.data));
     assert.ok(!JSON.stringify(saved.data).includes(secret));
   }
-  assert.ok((await read(admin)).listo, "La clave de Cartesia alcanza sin configurar una tarifa.");
+  assert.ok((await read(admin)).listo, "La clave de OpenRouter alcanza sin configurar una tarifa.");
   assert.equal((await client.post("/api/shorts/setup", { accion: "tarifa", valor: "0.00003" }, { headers: admin })).status, 400);
   const request = { idea: `Modelo y esfuerzo de una historia ${Date.now()}`, duracion: 30, estilo: "editorial", modelo: "gpt-6.2-sol", esfuerzo: "xhigh" };
   const created = await client.post("/api/shorts", request, { headers: admin });

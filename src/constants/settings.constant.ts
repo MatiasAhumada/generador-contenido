@@ -1,8 +1,5 @@
 export const STUDIO_PROVIDERS = [
-  { id: "cartesia", name: "Cartesia", description: "Narración y muestras de voz." },
-  { id: "openrouter", name: "OpenRouter", description: "Imágenes y referencias visuales." },
-  { id: "jamendo", name: "Jamendo", description: "Catálogo de música." },
-  { id: "freesound", name: "Freesound", description: "Catálogo de efectos de sonido." },
+  { id: "openrouter", name: "OpenRouter", description: "Imágenes, referencias visuales, voz y video." },
 ] as const;
 export const IMAGE_QUALITY_OPTIONS = [{ value: "low", label: "Baja" }, { value: "medium", label: "Media" }, { value: "high", label: "Alta" }];
 export const STYLE_RHYTHM_OPTIONS = [{ value: "inherit", label: "Conservar ritmo actual" }, { value: "muy_lento", label: "Muy lento" }, { value: "lento", label: "Lento" }, { value: "medio", label: "Medio" }, { value: "rapido", label: "Rápido" }, { value: "muy_rapido", label: "Muy rápido" }];

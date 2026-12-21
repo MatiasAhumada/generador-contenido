@@ -17,7 +17,7 @@ import { tempoChain, allocateShortSeconds } from "@/server/pipeline/short-audio"
 import { assembleVoice, wavPcm, type AudioPart } from "@/server/pipeline/audio";
 import { voiceOptions } from "@/server/pipeline/text";
 import { readBlob } from "@/server/storage/media";
-import { durationFor, SAMPLE_RATE } from "@/server/providers/cartesia";
+import { durationFor, SAMPLE_RATE } from "@/server/domain/pcm";
 
 test("schema de Codex: sin metadatos internos opcionales, objetos estrictos y todas sus propiedades requeridas", () => {
   for (const schema of [castDirectionOutput, castHybridResponse, dynamicDirectionOutput, dynamicCastDirectionOutput, dynamicHybridResponse, dynamicCastHybridResponse]) {

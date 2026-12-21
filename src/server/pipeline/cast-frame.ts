@@ -1,3 +1,4 @@
+import type { ImageCapability, ImageRequest } from "@/interfaces/media.interface";
 import { castBlocker } from "@/server/services/cast.service";
 import sharp from "sharp";
 import { z } from "zod";
@@ -35,11 +36,11 @@ export function castFrameKey(context: StageContext, direction: HybridDirection, 
   return `reference-frame:${visualHash({ project: context.project.id, cast: members.map(member => [member.id, member.referencia.checksum]), prompt, model: options.modelo_openrouter, resolution: options.resolution, aspect: "9:16", profile: "cast-v1", mode: context.payload.providerMode })}`;
 }
 // Local mock deliberately uses the supplied images, never the character rig. It proves transport, not identity fidelity.
-export async function fixtureCastImage(input: Parameters<typeof generateImage>[0]) {
+export async function fixtureCastImage(input: ImageRequest) {
   const layers = await Promise.all(input.references.map(async (bytes, index) => ({ input: await sharp(bytes).resize(210, 380, { fit: "contain", background: "#f4eddd" }).png().toBuffer(), left: 35 + index * Math.min(250, 450 / Math.max(1, input.references.length)), top: 250 })));
   return { bytes: await sharp({ create: { width: 720, height: 1280, channels: 3, background: "#f4eddd" } }).composite(layers.map(layer => ({ ...layer, left: Math.round(layer.left) }))).png().toBuffer(), cost: (0.018 + .008 * input.references.length).toFixed(8) };
 }
-export async function makeCastFrame(context: StageContext, direction: HybridDirection, scene: HybridDirection["escenas"][number], transport?: typeof generateImage) {
+export async function makeCastFrame(context: StageContext, direction: HybridDirection, scene: HybridDirection["escenas"][number], transport?: ImageCapability["image"]) {
   const { members, prompt } = castFrameInput(context, direction, scene); const options = imageOptions(stepParams(context.project, "assets"));
   if (options.resolution !== "1K" || members.length > options.model.referencias) {
     const reason = "El perfil configurado no acredita 1K y esa cantidad de referencias. No se envió ninguna imagen.";
@@ -69,7 +70,7 @@ export async function makeCastFrame(context: StageContext, direction: HybridDire
   await saveHybridReceipt(context.claim, key, asJsonObject({ checksum: file.checksum, personajes: members.map(member => member.id), submitted: true, estimado_usd: quoted.quote.totalUsd, costo_confirmado: Boolean(generated.cost) }), true, generated.cost);
   return { bytes, prompt, reference: castFingerprint(members), operation: key, frameChecksum: file.checksum, estimatedUsd: quoted.quote.totalUsd, actualUsd: generated.cost ?? null };
 }
-export async function previewCastFrame(context: StageContext, transport?: typeof generateImage) {
+export async function previewCastFrame(context: StageContext, transport?: ImageCapability["image"]) {
   await assertCastSnapshot(context);
   const input = castFrameRequest.parse({ escena: context.payload.visual?.escena, ...(context.payload.visual?.accion && { accion: context.payload.visual.accion }), ...(context.payload.visual?.personajes && { personajes: context.payload.visual.personajes }) });
   const cast = castOf(context); if (!cast.length) throw new StageFailure("CAST_REQUIRED", "Cargá las referencias individuales de los actores antes del fotograma.");
