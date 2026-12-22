@@ -9,7 +9,7 @@ const AUDIO_FRAME_BYTES = 2;
 export const wordMark = z.object({ w: z.string(), s: z.number().nonnegative(), e: z.number().nonnegative() })
   .refine((mark) => mark.e >= mark.s);
 export type WordMark = { w: string; s: number; e: number };
-export interface Synthesis { pcm: Buffer; marks: WordMark[]; estimated: boolean; }
+export interface Synthesis { cost?: string; pcm: Buffer; marks: WordMark[]; estimated: boolean; }
 
 export function durationFor(pcm: Buffer): number {
   return pcm.length / (SAMPLE_RATE * AUDIO_FRAME_BYTES);

@@ -403,6 +403,9 @@ model JobOperation {
   key        String
   state      OperationState
   attempt    Int
+  estimatedUsd Decimal? @db.Decimal(18, 8)
+  actualUsd Decimal? @db.Decimal(18, 8)
+  feeBps Int @default(0)
   amountUsd  Decimal @db.Decimal(18, 8)
   provider   String?
   model      String?

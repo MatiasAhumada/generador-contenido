@@ -34,7 +34,12 @@ export type StudioStep = z.output<typeof stepSchema>;
 export const detailSchema = z.object({ proyecto: projectSchema.extend({ config: jsonMap.optional() }), pasos: z.array(stepSchema), trabajos: z.array(jobSchema),
   video: z.object({ estado: z.string(), vista: localMedia.optional(), descarga: localMedia.optional(), vence: z.string().optional() }) });
 export type StudioDetail = z.output<typeof detailSchema>;
-export const costSchema = z.object({ total_usd: z.number(), total_simulado_usd: z.number(), presupuesto_usd: z.string().nullable(), disponible_usd: z.string().nullable() });
+export const costSchema = z.object({
+  presupuesto: z.object({
+    estimated: z.string(), actual: z.string(), reserved: z.string(), dailyAvailable: z.string(),
+    fees: z.string(), retries: z.string(), voice: z.string(), pending: z.boolean(), committed: z.string(),
+  }),
+  total_usd: z.number(), total_simulado_usd: z.number(), presupuesto_usd: z.string().nullable(), disponible_usd: z.string().nullable() });
 export type StudioCost = z.output<typeof costSchema>;
 
 export const conversationSchema = z.object({

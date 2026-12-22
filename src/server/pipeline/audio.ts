@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { requirePrice } from "@/server/domain/spending";
 import { CARTESIA_REFERENCE_USD_PER_CHARACTER } from "@/constants/production-cost.constant";
 import type { ArtifactDraft, JobClaim, StageResult } from "@/server/domain/job";
 import { asJsonObject } from "@/server/domain/json";
@@ -117,7 +118,7 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
   const previousReceipt = await completedReceipt(context.projectId, operation);
   if (previousReceipt) return restoreSection(id, ids, previousReceipt);
   if (!context.fixture && context.voice.proveedor !== "openrouter") throw new ProviderRejected("OPENROUTER_VOICE_REQUIRED", "Elegí una voz de OpenRouter antes de regenerar el audio histórico.");
-  const reservation = await reserveOperation(context.claim, operation, context.voice.proveedor === "openrouter" ? (context.rate ?? "0.00008") : CARTESIA_REFERENCE_USD_PER_CHARACTER, characters, context.fixture, selection.model, context.voice.proveedor);
+  const reservation = await reserveOperation(context.claim, operation, context.voice.proveedor === "openrouter" ? requirePrice(context.rate) : CARTESIA_REFERENCE_USD_PER_CHARACTER, characters, context.fixture, selection.model, context.voice.proveedor);
   if (reservation.receipt) {
     return restoreSection(id, ids, reservation.receipt);
   }
@@ -130,7 +131,7 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
     const chunk = await draftArtifact(`${id}.pcm`, reply.pcm);
     const receipt = asJsonObject({ checksum: chunk.checksum, bytes: chunk.bytes.toString(), marks: reply.marks, estimated: reply.estimated });
     await recordOperationReceipt(context.claim, operation, receipt);
-    await finishOperation(context.claim, operation, selection.model, characters, context.fixture, receipt, context.voice.proveedor);
+    await finishOperation(context.claim, operation, selection.model, characters, context.fixture, receipt, context.voice.proveedor, reply.cost);
     return { id, blocks: ids, pcm: reply.pcm, marks: reply.marks, estimated: reply.estimated };
   } catch (error) {
     if (error instanceof ProviderRejected || (context.fixture && context.signal.aborted)) {

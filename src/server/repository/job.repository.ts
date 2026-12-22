@@ -87,6 +87,18 @@ export async function withLease<T>(claim: JobClaim, run: (database: Database, jo
   return getPrisma().$transaction(async (database) => run(database, await requireLease(database, claim)));
 }
 
+async function needsOperationReview(database: Database, jobId: string) {
+  const operations = await database.jobOperation.findMany({
+    where: { jobId, state: "uncertain" }, select: { key: true, provider: true, receipt: true },
+  });
+  return operations.some(operation => {
+    // Only a known remote clip can be polled safely without another submission.
+    const external = asJsonObject(asJsonObject(operation.receipt ?? {}).external ?? {});
+    return operation.provider !== "openrouter" || !/^(hybrid|editorial):/.test(operation.key)
+      || !external.id || !external.polling_url;
+  });
+}
+
 async function expiredJobs(database: Database): Promise<void> {
   const expired = await database.$queryRaw<{ id: string }[]>`
     SELECT "id" FROM "Job" WHERE "state" = 'running' AND "leaseUntil" <= clock_timestamp()
@@ -96,7 +108,7 @@ async function expiredJobs(database: Database): Promise<void> {
     await database.jobOperation.updateMany({
       where: { jobId: job.id, state: "inFlight" }, data: { state: "uncertain", resolvedAt: new Date() },
     });
-    const unresolved = await database.jobOperation.count({ where: { jobId: job.id, state: "uncertain", OR: [{ provider: null }, { provider: { not: "openrouter" } }, { AND: [{ key: { not: { startsWith: "hybrid:" } } }, { key: { not: { startsWith: "editorial:" } } }] }] } });
+    const unresolved = await needsOperationReview(database, job.id);
     const released = { leaseUntil: null, leaseId: null, heartbeatAt: null };
     if (unresolved) {
       await appendEvent(database, job, "fin", { ...released, state: "review", endedAt: new Date(), errorCode: "PROVIDER_UNCERTAIN", message: SIGNAL_FOR_MESSAGES.degraded });
@@ -192,7 +204,7 @@ export async function closeJob(claim: JobClaim, failure?: StageFailure): Promise
     await database.jobOperation.updateMany({
       where: { jobId: job.id, state: "inFlight" }, data: { state: "uncertain", resolvedAt: new Date() },
     });
-    const unresolved = await database.jobOperation.count({ where: { jobId: job.id, state: "uncertain", OR: [{ provider: null }, { provider: { not: "openrouter" } }, { AND: [{ key: { not: { startsWith: "hybrid:" } } }, { key: { not: { startsWith: "editorial:" } } }] }] } });
+    const unresolved = await needsOperationReview(database, job.id);
     const review = unresolved || failure?.code === "PROVIDER_RESULT_UNAVAILABLE";
     const finish = { leaseUntil: null, leaseId: null, heartbeatAt: null, endedAt: new Date() };
     if (review) {

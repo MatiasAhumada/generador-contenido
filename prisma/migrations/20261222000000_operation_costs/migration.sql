@@ -1,0 +1,4 @@
+ALTER TABLE "JobOperation"
+  ADD COLUMN "estimatedUsd" DECIMAL(18,8),
+  ADD COLUMN "actualUsd" DECIMAL(18,8),
+  ADD COLUMN "feeBps" INTEGER NOT NULL DEFAULT 0;

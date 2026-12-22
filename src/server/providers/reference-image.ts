@@ -19,6 +19,13 @@ function imageEndpoints(raw: unknown, model: string): unknown[] | undefined {
   return catalog.data.endpoints;
 }
 
+function imagePrice(raw: unknown, references: number) {
+    const pricing = z.array(z.object({ billable: z.enum(["input_image", "output_image"]), unit: z.literal("image"), cost_usd: usdInput }).strict()).nonempty().safeParse(raw);
+    const complete = pricing.success && pricing.data.some(price => price.billable === "output_image") && (!references || pricing.data.some(price => price.billable === "input_image"));
+    const total = complete ? pricing.data.reduce((sum, price) => sum + usdMicros(price.cost_usd) * BigInt(price.billable === "input_image" ? references : 1), 0n) : null;
+    return total;
+}
+
 export interface ReferenceImageQuoteResult { quote?: { provider: string; totalUsd: string | null; model: string; resolution: "1K"; aspect: "9:16" }; motivo?: string }
 export function quoteReferenceImage(data: unknown, model: string, references = 1): ReferenceImageQuoteResult {
   if (!Number.isInteger(references) || references < 0 || references > 6) return { motivo: "Cantidad de referencias fuera del límite del elenco." };
@@ -30,9 +37,7 @@ export function quoteReferenceImage(data: unknown, model: string, references = 1
     const row = parsed.data;
     if (references < row.supported_parameters.input_references.min || references > row.supported_parameters.input_references.max) { reasons.add(`el plano requiere ${references} referencias y el endpoint admite ${row.supported_parameters.input_references.min}–${row.supported_parameters.input_references.max}`); return []; }
     if (!row.supported_parameters.aspect_ratio.values.includes("9:16") || !row.supported_parameters.resolution.values.includes("1K")) { reasons.add("no se acreditó 9:16 y 1K"); return []; }
-    const pricing = z.array(z.object({ billable: z.enum(["input_image", "output_image"]), unit: z.literal("image"), cost_usd: usdInput }).strict()).nonempty().safeParse(row.pricing);
-    const complete = pricing.success && pricing.data.some(price => price.billable === "output_image") && (!references || pricing.data.some(price => price.billable === "input_image"));
-    const total = complete ? pricing.data.reduce((sum, price) => sum + usdMicros(price.cost_usd) * BigInt(price.billable === "input_image" ? references : 1), 0n) : null;
+    const total = imagePrice(row.pricing, references);
     return [{ provider: row.provider_tag, totalUsd: total === null ? null : decimalUsd(total), model, resolution: "1K" as const, aspect: "9:16" as const }];
   });
   if (choices.length !== 1) return { motivo: `No se enviaron referencias: ${choices.length > 1 ? "hay varios endpoints y ninguno está fijado de forma inequívoca" : [...reasons].join("; ") || "el catálogo no contiene endpoints verificables"}.` };
@@ -55,7 +60,7 @@ export async function imageCatalog(studio: string, model: string, signal: AbortS
   return response.data;
 }
 
-export function imageProvider(raw: unknown, model: string, aspect: string, resolution: string, format: string | null, count: number, provider?: string): string {
+export function imageOffer(raw: unknown, model: string, aspect: string, resolution: string, format: string | null, count: number, provider?: string) {
   const catalog = imageEndpoints(raw, model);
   if (!catalog) throw new ProviderRejected("OPENROUTER_IMAGE_MODEL", "Elegí un modelo con salida de imagen en OpenRouter.");
   const matches = catalog.flatMap(row => {
@@ -65,8 +70,16 @@ export function imageProvider(raw: unknown, model: string, aspect: string, resol
     if (count < params.input_references.min || count > params.input_references.max ||
         !params.aspect_ratio.values.includes(aspect) || !params.resolution.values.includes(resolution) ||
         (format && !params.output_format?.values.includes(format))) return [];
-    return [parsed.data.provider_tag];
+    const price = imagePrice(parsed.data.pricing, count);
+    return [{ provider: parsed.data.provider_tag, totalUsd: price == null ? null : decimalUsd(price) }];
   });
   if (matches.length !== 1) throw new ProviderRejected("OPENROUTER_IMAGE_CAPABILITY", "Elegí un único proveedor compatible con la resolución, el formato y la cantidad de referencias.");
   return matches[0];
+}
+
+export function imageProvider(raw: unknown, model: string, aspect: string, resolution: string, format: string | null, count: number, provider?: string, expectedUsd?: string | null) {
+  const offer = imageOffer(raw, model, aspect, resolution, format, count, provider);
+  if (expectedUsd !== undefined && (expectedUsd == null || offer.totalUsd !== decimalUsd(usdMicros(expectedUsd))))
+    throw new ProviderRejected("QUOTE_CHANGED", "La tarifa por imagen cambió o no está disponible. Volvé a cotizar.");
+  return offer.provider;
 }

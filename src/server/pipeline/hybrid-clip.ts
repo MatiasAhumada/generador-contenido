@@ -87,7 +87,7 @@ export async function hybridClip(context: StageContext, direction: HybridDirecti
   if (quote && editorialPrompt && quote.resolution!==resolution) return {reason:"La cotización no corresponde a la resolución elegida. No se cambió de perfil.",blocked:"capability"};
   if (!quote || (editorialPrompt && quote.totalUsd == null)) return { reason: incompatibility + " Falta cotización completa.", blocked: "capability" };
   if (!previous) {
-    try { await reserveCostOperation(context.claim, key, quote.totalUsd ?? "0", fixture, { provider: "openrouter", model: quote.model, step: "assets", unit: scene.id, characters: 0 }); }
+    try { await reserveCostOperation(context.claim, key, quote.totalUsd, fixture, { provider: "openrouter", model: quote.model, step: "assets", unit: scene.id, characters: 0 }); }
     catch (error) { if (error instanceof StageFailure && /^HYBRID_/.test(error.code)) return { reason: "Se usó 2D para respetar el máximo de clips o de reintentos; no se reenvían solicitudes inciertas." }; throw error; }
     await saveHybridReceipt(context.claim, key, asJsonObject({ quote, submitted: true }));
   }

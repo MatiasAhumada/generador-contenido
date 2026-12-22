@@ -1,4 +1,5 @@
-import { assertProjectBudget } from "./project-budget";
+import { spendingPolicy, withFee, requirePrice } from "@/server/domain/spending";
+import { assertProjectBudget, lockSpending } from "./project-budget";
 import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { CARTESIA_REFERENCE_USD_PER_CHARACTER } from "@/constants/production-cost.constant";
@@ -31,6 +32,7 @@ export async function getTariff(database: Database, studioId: string): Promise<J
 export async function setTariff(studioId: string, input: unknown) {
   const data = asJsonObject(inputTariffs.parse(input));
   return writeStudio(studioId, async (database) => {
+    await lockSpending(database, studioId);
     const current = await getTariff(database, studioId);
     const previousVoice = asJsonObject(current.tts ?? {});
     const patchVoice = asJsonObject(data.tts ?? {});
@@ -41,6 +43,11 @@ export async function setTariff(studioId: string, input: unknown) {
     });
     return asJsonObject(saved.data);
   });
+}
+
+export async function speechRate(database: Database, studioId: string, model: string) {
+  const tts = asJsonObject((await getTariff(database, studioId)).tts ?? {});
+  return tts.proveedor === "openrouter" && tts.modelo === model ? usdInput.safeParse(tts.usd_por_caracter).data ?? null : null;
 }
 
 export function voiceRate(): string {
@@ -71,7 +78,7 @@ export async function reserveOperation(claim: JobClaim, key: string, rate: strin
     { provider, model, step: "voz", unit: key, characters });
 }
 
-export async function reserveCostOperation(claim: JobClaim, key: string, amount: string, simulated: boolean, metadata: CostOperationMetadata) {
+export async function reserveCostOperation(claim: JobClaim, key: string, price: string | null, simulated: boolean, metadata: CostOperationMetadata) {
   return withLease(claim, async (database, job) => {
     const existing = await database.jobOperation.findUnique({ where: { jobId_key: { jobId: job.id, key } } });
     if (existing?.state === "completed") {
@@ -79,22 +86,27 @@ export async function reserveCostOperation(claim: JobClaim, key: string, amount:
       throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "El proveedor confirmó el consumo, pero no hay un resultado guardado para reutilizar.");
     }
     if (!job.projectId) throw new StageFailure("PROJECT_NOT_FOUND", "El consumo necesita un proyecto activo.");
-    if (!existing || existing.state === "rejected") await assertProjectBudget(database, job.projectId, amount, simulated);
+    if (existing && existing.state !== "rejected") throw new StageFailure("PROVIDER_UNCERTAIN", "Hay una compra pendiente de revisión.");
+    const feeBps = metadata.provider === "openrouter" ? spendingPolicy().feeBps : 0;
+    const amount = await assertProjectBudget(database, job.projectId, requirePrice(price), simulated, feeBps);
+    if (!simulated && metadata.provider === "openrouter" && metadata.step === "voz") {
+      const current = requirePrice(await speechRate(database, job.studioId, metadata.model));
+      if (voiceCost(current, metadata.characters) !== withFee(requirePrice(price), 0))
+        throw new StageFailure("QUOTE_CHANGED", "Cambió la tarifa de voz. Volvé a cotizar.");
+    }
     if (metadata.provider === "openrouter") {
       const project = await database.project.findUniqueOrThrow({ where: { id: job.projectId }, select: { config: true } });
       if (key.startsWith("hybrid:") || asJsonObject(project.config).modo_visual === "hibrido" || asJsonObject(project.config).hibrido_iniciado) await assertHybridBudget(database, job.projectId, amount, key.endsWith(":retry"), key.startsWith("hybrid:"), simulated);
     }
     if (existing?.state === "rejected") {
       await database.jobOperation.update({ where: { jobId_key: { jobId: job.id, key } }, data: {
-        state: "inFlight", attempt: job.attempt, amountUsd: amount, provider: metadata.provider, model: metadata.model,
+        state: "inFlight", attempt: job.attempt, amountUsd: amount, estimatedUsd: amount, feeBps, provider: metadata.provider, model: metadata.model,
         step: metadata.step, unit: metadata.unit, characters: metadata.characters, simulated, receipt: Prisma.DbNull, resolvedAt: null,
       } });
       return { receipt: null, amount };
     }
-    if (existing) throw new StageFailure("PROVIDER_UNCERTAIN", "Hay una síntesis pendiente de revisión.");
-    if (!job.projectId) throw new StageFailure("PROJECT_NOT_FOUND", "El consumo necesita un proyecto activo.");
     await database.jobOperation.create({
-      data: { jobId: job.id, key, state: "inFlight", attempt: job.attempt, amountUsd: amount,
+      data: { jobId: job.id, key, state: "inFlight", attempt: job.attempt, amountUsd: amount, estimatedUsd: amount, feeBps,
         provider: metadata.provider, model: metadata.model, step: metadata.step, unit: metadata.unit,
         characters: metadata.characters, simulated },
     });
@@ -103,9 +115,9 @@ export async function reserveCostOperation(claim: JobClaim, key: string, amount:
 }
 
 export async function finishOperation(
-  claim: JobClaim, key: string, model: string, characters: number, simulated: boolean, receipt: JsonObject, provider: "openrouter" | "cartesia" = "cartesia",
+  claim: JobClaim, key: string, model: string, characters: number, simulated: boolean, receipt: JsonObject, provider: "openrouter" | "cartesia" = "cartesia", amount?: string,
 ): Promise<void> {
-  return finishCostOperation(claim, key, { model, characters, simulated, receipt, provider, step: "voz", unit: key });
+  return finishCostOperation(claim, key, { model, characters, simulated, receipt, provider, amount, step: "voz", unit: key });
 }
 
 export async function recordOperationReceipt(claim: JobClaim, key: string, receipt: JsonObject): Promise<void> {
@@ -128,13 +140,15 @@ export async function finishCostOperation(claim: JobClaim, key: string, output: 
     if (operation.state !== "inFlight" || operation.attempt !== job.attempt) {
       throw new StageFailure("PROVIDER_UNCERTAIN", "No se pudo verificar la reserva de la síntesis.");
     }
+    await lockSpending(database, job.studioId);
+    const actual = output.amount == null ? undefined : withFee(output.amount, operation.feeBps);
     await database.jobOperation.update({ where: { jobId_key: { jobId: job.id, key } },
-      data: { state: "completed", receipt: output.receipt, resolvedAt: new Date(), amountUsd: output.amount,
+      data: { state: "completed", receipt: output.receipt, resolvedAt: new Date(), amountUsd: actual, actualUsd: actual,
         provider: output.provider, model: output.model, step: output.step, unit: output.unit ?? key,
         characters: output.characters, simulated: output.simulated } });
     await database.costEvent.create({ data: {
       studioId: job.studioId, projectId: job.projectId, projectKey: job.projectKey,
-      operationKey: `${job.id}:${key}`, characters: output.characters, amountUsd: output.amount ?? operation.amountUsd,
+      operationKey: `${job.id}:${key}`, characters: output.characters, amountUsd: actual ?? operation.amountUsd,
       simulated: output.simulated, provider: output.provider, model: output.model, step: output.step, unit: output.unit ?? key,
     } });
   });

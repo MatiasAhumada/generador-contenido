@@ -19,7 +19,7 @@ export async function generateImage(input: ImageRequest, authorize = headers) {
     throw new ProviderRejected("OPENROUTER_REFERENCES", "El modelo elegido admite menos referencias por imagen.");
   }
   const catalog = await imageCatalog(input.studio, options.modelo_openrouter, input.signal, authorize);
-  const provider = imageProvider(catalog, options.modelo_openrouter, input.aspect, options.resolution, model.formato, input.references.length, input.provider);
+  const provider = imageProvider(catalog, options.modelo_openrouter, input.aspect, options.resolution, model.formato, input.references.length, input.provider, input.expectedUsd);
   const response = await mediaResponse(axios.post<unknown>(IMAGE_URL, {
     model: options.modelo_openrouter, prompt: input.prompt, n: 1, aspect_ratio: input.aspect,
     resolution: options.resolution, output_format: model.formato ?? undefined,

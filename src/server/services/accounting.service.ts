@@ -1,3 +1,5 @@
+import { frameSpending, projectBudgetView } from "@/server/repository/project-budget";
+import { providerMode } from "@/server/config/worker";
 import { z } from "zod";
 import { getPrisma } from "@/lib/prisma";
 import { asJsonObject, type JsonObject } from "@/server/domain/json";
@@ -38,12 +40,18 @@ export async function assignBudget(studioId: string, pid: string, input: JsonObj
 
 export async function projectCosts(studioId: string, pid: string) {
   const project = await scopedProject(studioId, pid);
+  const budget = await getPrisma().$transaction(db => projectBudgetView(db, project.id, providerMode() === "fixture"));
   const group = await costTotals(studioId, project.id);
   const legacy = await legacySpending(getPrisma(), project.id);
-  let actual = legacy;
-  let simulated = 0n;
+  const editorial = frameSpending(project.config, false);
+  let actual = legacy + editorial;
+  let simulated = frameSpending(project.config, true);
   const providers = new Map<string, bigint>();
   const steps = new Map<string, bigint>();
+  if (editorial) {
+    providers.set("openrouter", editorial);
+    steps.set("assets", editorial);
+  }
   for (const row of group) {
     const amount = usdMicros(row._sum.amountUsd?.toFixed(8) ?? "0");
     if (row.simulated) { simulated += amount; continue; }
@@ -54,23 +62,39 @@ export async function projectCosts(studioId: string, pid: string) {
   const format = (entries: Map<string, bigint>) => Object.fromEntries(Array.from(entries).map(([key, amount]) => [key, Number(decimalUsd(amount))]));
   return { proyecto: pid, usd: Number(decimalUsd(actual)), total_usd: Number(decimalUsd(actual)),
     total_simulado_usd: Number(decimalUsd(simulated)), total_legacy_usd: Number(decimalUsd(legacy)),
-    por_proveedor: format(providers), por_paso: format(steps), presupuesto_usd: null, disponible_usd: null, aproximado: true };
+    por_proveedor: format(providers), por_paso: format(steps), presupuesto_usd: budget.limit, disponible_usd: budget.available, presupuesto: budget, aproximado: true };
 }
 
-export async function globalCosts(studioId: string, limit: number) {
+export async function globalCosts(studioId: string, limit: number, batch: string[] = []) {
   const rows = await costTotals(studioId);
-  const byProject = new Map<string, { usd: number; simulado_usd: number }>();
+  const selection = new Set(batch);
+  const videos = await getPrisma().project.findMany({
+    where: { studioId, ...(batch.length && { publicId: { in: batch } }) },
+    select: { publicId: true, config: true },
+  });
+  let billed = 0n, simulated = 0n;
+  const byProject = new Map<string, { usd: bigint; simulado_usd: bigint }>();
+  for (const video of videos) {
+    const usd = frameSpending(video.config, false);
+    const simulatedFrames = frameSpending(video.config, true);
+    if (usd || simulatedFrames) byProject.set(video.publicId, { usd, simulado_usd: simulatedFrames });
+    billed += usd;
+    simulated += simulatedFrames;
+  }
   for (const row of rows) {
-    const total = byProject.get(row.projectKey) ?? { usd: 0, simulado_usd: 0 };
-    const amount = Number(row._sum.amountUsd?.toString() ?? "0");
-    if (row.simulated) total.simulado_usd += amount;
-    else total.usd += amount;
+    if (selection.size && !selection.has(row.projectKey)) continue;
+    const micros = usdMicros(row._sum.amountUsd?.toFixed(8) ?? "0");
+    if (row.simulated) simulated += micros;
+    else billed += micros;
+    const total = byProject.get(row.projectKey) ?? { usd: 0n, simulado_usd: 0n };
+    if (row.simulated) total.simulado_usd += micros;
+    else total.usd += micros;
     byProject.set(row.projectKey, total);
   }
-  let projects = [...byProject].map(([proyecto, values]) => ({ proyecto, ...values }));
+  let projects = [...byProject].map(([proyecto, values]) => ({ proyecto, usd: Number(decimalUsd(values.usd)), simulado_usd: Number(decimalUsd(values.simulado_usd)) }));
   projects.sort((left, right) => right.usd - left.usd || left.proyecto.localeCompare(right.proyecto));
   if (limit) projects = projects.slice(0, limit);
-  return { proyectos: projects, usd: [...byProject.values()].reduce((sum, entry) => sum + entry.usd, 0) };
+  return { proyectos: projects, usd: Number(decimalUsd(billed)), simulado_usd: Number(decimalUsd(simulated)) };
 }
 
 function auditFields(row: JsonObject): JsonObject {

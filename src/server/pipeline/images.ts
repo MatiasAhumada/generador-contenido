@@ -5,6 +5,7 @@ import { asJsonObject } from "@/server/domain/json";
 import { MOODBOARD_AXES, moodboardAxis, moodboardKey, moodboardAxesForScene } from "@/server/domain/moodboard";
 import { imageOptions, referenceIds, unitFor, unitsOf, visualFeedback } from "@/server/domain/visual";
 import { ProviderRejected, StageFailure } from "@/server/errors/job-errors";
+import { imageCatalog, imageOffer } from "@/server/providers/reference-image";
 import { generateImage } from "@/server/providers/openrouter";
 import { codexJson } from "@/server/providers/codex";
 import { completedReceipt, finishCostOperation, recordOperationReceipt, rejectOperation, reserveCostOperation } from "@/server/repository/accounting.repository";
@@ -97,14 +98,17 @@ async function generateShot(context: StageContext, name: string, unit: string, h
     }
   } else {
     const refs = await getReferences();
-    const rate = context.payload.imageRate ?? options.unitPrice;
+    const offer = fixture ? { totalUsd: context.payload.imageRate ?? options.unitPrice, provider: "fixture" }
+      : imageOffer(await imageCatalog(studio, options.modelo_openrouter, context.signal), options.modelo_openrouter,
+        aspect, options.resolution, options.model.formato, refs.length);
+    const rate = offer.totalUsd;
     await reserveCostOperation(context.claim, operation, rate, fixture,
       { provider: "openrouter", model: options.modelo_openrouter, step: "assets", unit, characters: 0 });
     let cost: string | undefined;
     try {
       let raw = fixtureImage(hash, aspect);
       if (!fixture) {
-        const result = await generateImage({ studio, prompt, aspect, options, references: refs, signal: context.signal });
+        const result = await generateImage({ provider: offer.provider, expectedUsd: rate, studio, prompt, aspect, options, references: refs, signal: context.signal });
         raw = result.bytes;
         cost = result.cost;
       }

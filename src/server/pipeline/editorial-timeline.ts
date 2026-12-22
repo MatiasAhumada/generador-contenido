@@ -4,7 +4,7 @@ import type { ProjectDetails } from "@/server/repository/project.repository";
 import { sourceAudio, visualHash } from "./visual-plan";
 import { stepParams, stepOutputs } from "./context";
 import { StageFailure } from "@/server/errors/job-errors";
-export const sceneFrame=z.object({id:z.string(),scene:z.string(),visual:z.string(),estado:z.enum(["enviando","incierto","revision","aprobado","rechazado","fallido"]),checksum:z.string().optional(),path:z.string().optional(),layout:z.enum(["single","collage","uncertain"]).optional(),captions:z.boolean().optional(),estimado:z.string(),real:z.string().nullable(),simulado:z.boolean()});
+export const sceneFrame=z.object({inicio:z.number().optional(),feeBps:z.number().optional(),id:z.string(),scene:z.string(),visual:z.string(),estado:z.enum(["enviando","incierto","revision","aprobado","rechazado","fallido"]),checksum:z.string().optional(),path:z.string().optional(),layout:z.enum(["single","collage","uncertain"]).optional(),captions:z.boolean().optional(),estimado:z.string(),real:z.string().nullable(),simulado:z.boolean()});
 export function assertSingleFrame(frame:z.output<typeof sceneFrame>,visual:string) {
  if(frame.estado!=="aprobado"||frame.visual!==visual||frame.layout!=="single"||frame.captions!==false||!frame.checksum||!frame.path)throw new StageFailure("EDITORIAL_SCENE_FRAME_REQUIRED",`${frame.scene}: revisá y aprobá una imagen vigente de un solo plano, sin collage ni subtítulos incrustados.`);
 }

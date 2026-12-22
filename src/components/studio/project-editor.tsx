@@ -265,7 +265,7 @@ export function ProjectEditor({ initial, initialCost, simulated }: { initial: St
               </li>)}
             </ul>
           </EditorPanel>
-          {(detail.video.vista || detail.video.vence || detail.video.estado === "vencido") && <ProductionTotal cost={cost} simulated={simulated} />}
+          <ProductionTotal cost={cost} simulated={simulated} />
         </aside>
     </EditorDisclosure>
   </div>;

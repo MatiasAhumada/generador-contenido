@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assignedCharacters, castAssignments, castSchema, validateCastAssignments } from "@/schemas/cast.schema";
-import { quoteReferenceImage } from "@/server/providers/reference-image";
+import { imageProvider, quoteReferenceImage } from "@/server/providers/reference-image";
 import { assertCastProductionReady } from "@/server/services/cast.service";
 
 test("elenco: dos IDs en un plano y uno en otro, sin duplicados ni identidades ajenas", () => {
@@ -19,6 +19,11 @@ test("elenco: dos IDs en un plano y uno en otro, sin duplicados ni identidades a
 test("cotización: cantidad real de imágenes, sin collage, estimación nula si el precio es incompleto", () => {
   const endpoint = { id: "test/model", endpoints: [{ provider_tag: "fixture", supported_parameters: { input_references: { min: 0, max: 2 }, resolution: { values: ["1K"] }, aspect_ratio: { values: ["9:16"] } }, pricing: [{ billable: "output_image", unit: "image", cost_usd: "0.018" }, { billable: "input_image", unit: "image", cost_usd: "0.008" }] }] };
   assert.equal(quoteReferenceImage(endpoint, "test/model", 2).quote?.totalUsd, "0.03400000");
+  const tokens = structuredClone(endpoint);
+  tokens.endpoints[0].pricing[0].unit = "token";
+  assert.equal(quoteReferenceImage(tokens, "test/model", 0).quote?.totalUsd, null);
+  assert.throws(() => imageProvider(tokens, "test/model", "9:16", "1K", null, 0, "fixture", "0.018"), { code: "QUOTE_CHANGED" });
+  assert.throws(() => imageProvider(endpoint, "test/model", "9:16", "1K", null, 2, "fixture", "0.018"), { code: "QUOTE_CHANGED" });
   const missingInputPrice = structuredClone(endpoint); missingInputPrice.endpoints[0].pricing = [missingInputPrice.endpoints[0].pricing[0]];
   assert.equal(quoteReferenceImage(missingInputPrice, "test/model", 2).quote?.totalUsd, null);
   assert.equal(quoteReferenceImage({}, "test/model", 2).quote, undefined);

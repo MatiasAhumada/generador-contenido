@@ -13,6 +13,7 @@ export interface ImageRequest {
   };
   references: Buffer[];
   signal: AbortSignal;
+  expectedUsd?: string | null;
   provider?: string;
 }
 

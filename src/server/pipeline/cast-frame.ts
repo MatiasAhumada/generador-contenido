@@ -62,9 +62,9 @@ export async function makeCastFrame(context: StageContext, direction: HybridDire
   }
   await castBlocker(context.claim.studioId, context.project.publicId, null);
   const references = await Promise.all(members.map(member => projectBlob(context, member.referencia.path)));
-  await reserveCostOperation(context.claim, key, quoted.quote.totalUsd ?? "0", fixture, { provider: "openrouter", model: options.modelo_openrouter, step: "assets", unit: scene.id, characters: 0 });
+  await reserveCostOperation(context.claim, key, quoted.quote.totalUsd, fixture, { provider: "openrouter", model: options.modelo_openrouter, step: "assets", unit: scene.id, characters: 0 });
   await saveHybridReceipt(context.claim, key, asJsonObject({ estimado_usd: quoted.quote.totalUsd, submitted: true, personajes: members.map(member => member.id) }));
-  const generated = await (transport ?? (fixture ? fixtureCastImage : generateImage))({ studio: context.claim.studioId, prompt, aspect: "9:16", options, references, provider: quoted.quote.provider, signal: context.signal });
+  const generated = await (transport ?? (fixture ? fixtureCastImage : generateImage))({ studio: context.claim.studioId, prompt, aspect: "9:16", options, references, expectedUsd: quoted.quote.totalUsd, provider: quoted.quote.provider, signal: context.signal });
   const bytes = await sharp(generated.bytes, { limitInputPixels: 20_000_000 }).resize(720, 1280, { fit: "cover" }).png().toBuffer();
   const file = await draftArtifact(`${scene.id}-frame.png`, bytes);
   await saveHybridReceipt(context.claim, key, asJsonObject({ checksum: file.checksum, personajes: members.map(member => member.id), submitted: true, estimado_usd: quoted.quote.totalUsd, costo_confirmado: Boolean(generated.cost) }), true, generated.cost);

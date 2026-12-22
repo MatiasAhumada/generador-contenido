@@ -13,7 +13,7 @@ import { createProject } from "@/server/services/project.service";
 import { enqueueJob } from "@/server/services/job.service";
 import { projectCosts } from "@/server/services/accounting.service";
 
-test("genera sin tarifa manual ni límite y calcula un único total con operaciones confirmadas", { timeout: 90_000 }, async () => {
+test("separa simulación, reserva por estudio y concilia una respuesta perdida una sola vez", { timeout: 90_000 }, async () => {
   const original = { database: process.env.DATABASE_URL, provider: process.env.STUDIO_PROVIDER_MODE };
   const connection = new URL(readDatabaseUrl(original.database));
   assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(connection.hostname));
@@ -70,8 +70,45 @@ test("genera sin tarifa manual ni límite y calcula un único total con operacio
     assert.equal(costs.total_usd, 0.0585, "Usa el importe informado por imágenes y la referencia automática de voz.");
     assert.equal(costs.total_simulado_usd, 0.01, "El consumo simulado no se suma a los cargos reales.");
     assert.ok(costs.aproximado);
-    assert.equal(costs.presupuesto_usd, null);
-    assert.equal(costs.disponible_usd, null);
+    assert.equal(costs.presupuesto_usd, "1.50000000");
+    assert.equal(costs.disponible_usd, "1.49000000");
+    const { rejectOperation, setTariff } = await import("@/server/repository/accounting.repository");
+    const meta = { provider: "openrouter", model: "seedream", step: "assets", unit: "scene", characters: 0 };
+    await assert.rejects(reserveCostOperation(claim, "unknown", null, false, meta), { code: "PRICE_UNKNOWN" });
+    await assert.rejects(reserveCostOperation(claim, "over", "1.45", false, meta), { code: "SHORT_BUDGET_EXCEEDED" });
+    await setTariff(studioId, { tts: { proveedor: "openrouter", modelo: "voice", usd_por_caracter: "0.002" } });
+    await assert.rejects(reserveOperation(claim, "changed", "0.001", 10, false, "voice", "openrouter"), { code: "QUOTE_CHANGED" });
+    const other = await createProject(studioId, {
+      nombre: "Segundo video", material: "Una historia de las bibliotecas populares en el barrio y su comunidad.",
+      duracion_objetivo_s: 30, modelo: "gpt-6-luna", esfuerzo: "low",
+    });
+    const second = await enqueueJob(studioId, createJobInput.parse({ proyecto: other.proyecto.id }));
+    const claim2 = { id: second.trabajo_id, studioId, leaseId: randomUUID() };
+    await database.job.update({ where: { id: claim2.id }, data: { state: "running", attempt: 1, leaseId: claim2.leaseId, leaseUntil: new Date(Date.now() + 60_000) } });
+    const claims = [claim, claim2];
+    const purchases = await Promise.allSettled(claims.map(c => reserveCostOperation(c, "concurrent", "0.80", false, meta)));
+    assert.equal(purchases.filter(p => p.status === "fulfilled").length, 1);
+    const failure = purchases.find(p => p.status === "rejected");
+    assert.equal(failure?.reason.code, "DAILY_BUDGET_EXCEEDED");
+    const winner = claims[purchases.findIndex(p => p.status === "fulfilled")];
+    await rejectOperation(winner, "concurrent");
+    await reserveCostOperation(claim, "lost", "0.80", false, meta);
+    await database.jobOperation.update({ where: { jobId_key: { jobId: claim.id, key: "lost" } }, data: { state: "uncertain" } });
+    await assert.rejects(reserveCostOperation(claim, "different", "0.01", false, meta), { code: "PROVIDER_UNCERTAIN" });
+    const { resolveOperation } = await import("@/server/services/operation-review.service");
+    await database.job.update({ where: { id: claim.id }, data: { state: "review" } });
+    const evidence = { resultado: "cargo_confirmado", monto_usd: "0.72", evidencia: "Comprobante de prueba" };
+    await resolveOperation(studioId, claim.id, "lost", user.id, evidence);
+    assert.equal((await resolveOperation(studioId, claim.id, "lost", user.id, evidence)).repetida, true);
+    const { projectBudgetView } = await import("@/server/repository/project-budget");
+    const balance = await database.$transaction(db => projectBudgetView(db, project.id, false));
+    assert.equal(balance.actual, "0.74100000");
+    assert.equal(balance.estimated, "0.85550000");
+    assert.equal(balance.reserved, "0.00000000");
+    assert.equal(balance.pending, false);
+    const { globalCosts } = await import("@/server/services/accounting.service");
+    const batch = await globalCosts(studioId, 0, [project.publicId, other.proyecto.id]);
+    assert.equal(batch.usd, 0.7785);
     await assert.rejects(projectCosts("another-studio", project.publicId));
     await database.jobOperation.update({ where: { jobId_key: { jobId: job.id, key: "voice:test" } }, data: { state: "uncertain" } });
     await assert.rejects(assertReviewedOperations(database, project.id), /pendiente de revisión/);

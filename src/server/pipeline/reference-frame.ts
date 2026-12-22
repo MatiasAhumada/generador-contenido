@@ -39,7 +39,7 @@ export async function makeReferenceFrame(context: StageContext, direction: Hybri
   const fixture = context.payload.providerMode === "fixture";
   const quoted = fixture ? { quote: { totalUsd: "0.018", provider: "fixture" } } : await referenceImageQuote(context.claim.studioId, options.modelo_openrouter, context.signal);
   if (!quoted.quote) throw new StageFailure("REFERENCE_NOT_HONORED", "motivo" in quoted ? quoted.motivo ?? "No se pudo cotizar la referencia." : "No se pudo cotizar la referencia.");
-  await reserveCostOperation(context.claim, key, quoted.quote.totalUsd ?? "0", fixture, { provider: "openrouter", model: options.modelo_openrouter, step: "assets", unit: scene.id, characters: 0 });
+  await reserveCostOperation(context.claim, key, quoted.quote.totalUsd, fixture, { provider: "openrouter", model: options.modelo_openrouter, step: "assets", unit: scene.id, characters: 0 });
   await saveHybridReceipt(context.claim, key, asJsonObject({ estimado_usd: quoted.quote.totalUsd, submitted: true, reference: reference.checksum }));
   let bytes: Buffer; let cost: string | undefined;
   const photo = await projectBlob(context, reference.path);
@@ -50,7 +50,7 @@ export async function makeReferenceFrame(context: StageContext, direction: Hybri
     const plate = `<svg xmlns="http://www.w3.org/2000/svg" width="540" height="960"><rect width="540" height="960" fill="#f4eddd"/><rect x="${50 + index * 20}" y="${200 + index * 30}" width="${180 + index * 8}" height="260" rx="35" fill="${color}"/><circle cx="400" cy="${150 + index * 70}" r="48" fill="${palette[1] ?? color}"/></svg>`;
     bytes = await sharp(Buffer.from(plate)).png().toBuffer();
   } else {
-    const generated = await generateImage({ studio: context.claim.studioId, prompt, aspect: "9:16", options, references: [photo], provider: quoted.quote.provider, signal: context.signal });
+    const generated = await generateImage({ studio: context.claim.studioId, prompt, aspect: "9:16", options, references: [photo], expectedUsd: quoted.quote.totalUsd, provider: quoted.quote.provider, signal: context.signal });
     bytes = await sharp(generated.bytes, { limitInputPixels: 20_000_000 }).resize(720, 1280, { fit: "cover" }).png().toBuffer(); cost = generated.cost;
   }
   const file = await draftArtifact(`${scene.id}-frame.png`, bytes);

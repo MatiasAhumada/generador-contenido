@@ -201,6 +201,32 @@ pnpm dev
 Para servir ese build, ejecutá `pnpm start` y `pnpm start:worker` en
 terminales separadas con el mismo entorno.
 
+## Presupuesto de producción
+
+Aplicá la migración con `pnpm db:deploy` y ejecutá `pnpm db:generate` antes de
+iniciar la web y el worker. Ambos deben usar las mismas variables.
+
+- `STUDIO_DAILY_LIMIT_USD` define el tope por estudio y día UTC. Por defecto
+  es USD 1,50. Las reservas pendientes siguen ocupando saldo al cambiar de día.
+- `STUDIO_OPENROUTER_FEE_BPS` indica la comisión adicional en puntos básicos.
+  El valor predeterminado es 0. Usá 500 para un 5 % solo si la tarifa del
+  proveedor todavía no lo incluye. Cada reserva conserva su propia comisión.
+- El tope acumulado por video sigue la política del proyecto. Un presupuesto
+  positivo menor lo reduce. Los ceros históricos no anulan esa política.
+- Para voz real, registrá en `PUT /api/coste/tarifas` los campos
+  `tts.proveedor` (openrouter), `tts.modelo` y `tts.usd_por_caracter`.
+  Usá el precio verificado del modelo elegido. Sin precio por carácter
+  se bloquea la síntesis. Codex usa la cuota de su plan por separado.
+
+En `GET /api/proyectos/{id}/coste`, `presupuesto` distingue el estimado
+original, las reservas y el importe confirmado con comisión. Sin un importe
+del proveedor, una entrega exitosa conserva su estimación en el comprometido.
+Una solicitud sin respuesta conserva la reserva hasta conciliarla. Ingresá
+el cargo del proveedor sin comisión adicional al resolver el incidente.
+Para consultar el gasto de un lote, repetí `proyecto` en
+`GET /api/coste/global?proyecto=uno&proyecto=dos`. Los totales de simulación
+se mantienen separados de los reales. El límite de filas no recorta la suma.
+
 ## Entregas anteriores
 
 - [Fase 0: línea base, requisitos y cuentas](docs/FRONTEND-FASE-0.md).

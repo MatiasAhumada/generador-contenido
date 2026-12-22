@@ -1,3 +1,5 @@
+import { lockSpending } from "./project-budget";
+import { withFee } from "@/server/domain/spending";
 import { DEFAULT_SHORT_BUDGET_USD, projectBudgetPolicy } from "@/server/config/project-budget-grants";
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/prisma";
@@ -21,12 +23,15 @@ export async function hybridOperation(projectId: string, key: string) {
   return getPrisma().jobOperation.findFirst({ where: { key, provider: "openrouter", job: { projectId } }, orderBy: { createdAt: "asc" } });
 }
 
+
 export async function saveHybridReceipt(claim: JobClaim, key: string, receipt: JsonObject, completed = false, actual?: string) {
   return withLease(claim, async (database, job) => {
     const operation = await database.jobOperation.findFirstOrThrow({ where: { key, provider: "openrouter", job: { projectId: job.projectId } }, orderBy: { createdAt: "asc" } });
     if (operation.state === "completed") return;
+    await lockSpending(database, job.studioId);
+    if (actual != null) actual = withFee(actual, operation.feeBps);
     const data: Prisma.JobOperationUpdateInput = { receipt };
-    if (completed) { data.state = "completed"; data.resolvedAt = new Date(); if (actual) data.amountUsd = actual; }
+    if (completed) { data.state = "completed"; data.resolvedAt = new Date(); if (actual) { data.amountUsd = actual; data.actualUsd = actual; } }
     await database.jobOperation.update({ where: { jobId_key: { jobId: operation.jobId, key } }, data });
     if (completed) await database.costEvent.upsert({ where: { operationKey: `${operation.jobId}:${key}` }, update: {}, create: {
       studioId: job.studioId, projectId: job.projectId, projectKey: job.projectKey, operationKey: `${operation.jobId}:${key}`,

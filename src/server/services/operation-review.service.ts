@@ -1,3 +1,5 @@
+import { lockSpending } from "@/server/repository/project-budget";
+import { withFee } from "@/server/domain/spending";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { JobOperation, Prisma } from "@/generated/prisma/client";
@@ -231,11 +233,12 @@ export async function resolveOperation(studioId: string, jobId: string, key: str
       return { ok: true, repetida: false, estado: "rechazado", reintentar: input.reintentar };
     }
     if (operation.simulated) throw new ApiError(409, "SIMULATED_OPERATION", "Una operación simulada no puede conciliase como un cargo real.");
-    const amount = input.monto_usd;
+    await lockSpending(database, studioId);
+    const amount = input.monto_usd && withFee(input.monto_usd, operation.feeBps);
     if (!amount) throw new ApiError(400, "CHARGE_AMOUNT_REQUIRED", "Indicá el importe confirmado por el proveedor.");
     await costEvent(database, operation, amount);
     await database.jobOperation.update({ where: { jobId_key: { jobId, key } },
-      data: { state: "completed", amountUsd: amount, resolvedAt: new Date() } });
+      data: { state: "completed", actualUsd: amount, amountUsd: amount, resolvedAt: new Date() } });
     await recordResolution(database, operation, actorUserId, input, requestHash, resultAvailable);
     const pending = await unresolvedCount(database, jobId);
     if (!pending) {

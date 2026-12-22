@@ -21,9 +21,9 @@ export async function makeOriginalFrame(context: StageContext, direction: Hybrid
   const fixture = context.payload.providerMode === "fixture";
   const checked = fixture ? { quote: { provider: "fixture", totalUsd: "0.018" } } : await referenceImageQuote(context.claim.studioId, options.modelo_openrouter, context.signal, 0);
   if (!checked.quote) throw new StageFailure("CAST_FRAME_BLOCKED", "motivo" in checked ? checked.motivo ?? "Falta soporte de imagen para este plano." : "Falta soporte de imagen.");
-  await reserveCostOperation(context.claim, key, checked.quote.totalUsd ?? "0", fixture, { provider: "openrouter", model: options.modelo_openrouter, step: "assets", unit: scene.id, characters: 0 });
+  await reserveCostOperation(context.claim, key, checked.quote.totalUsd, fixture, { provider: "openrouter", model: options.modelo_openrouter, step: "assets", unit: scene.id, characters: 0 });
   await saveHybridReceipt(context.claim, key, asJsonObject({ submitted: true, estimado_usd: checked.quote.totalUsd }));
-  const generated = fixture ? { bytes: await sharp({ create: { width: 540, height: 960, channels: 3, background: "#eee4d0" } }).png().toBuffer(), cost: undefined } : await generateImage({ studio: context.claim.studioId, prompt, aspect: "9:16", options, references: [], provider: checked.quote.provider, signal: context.signal });
+  const generated = fixture ? { bytes: await sharp({ create: { width: 540, height: 960, channels: 3, background: "#eee4d0" } }).png().toBuffer(), cost: undefined } : await generateImage({ studio: context.claim.studioId, prompt, aspect: "9:16", options, references: [], expectedUsd: checked.quote.totalUsd, provider: checked.quote.provider, signal: context.signal });
   const bytes = await sharp(generated.bytes).resize(720, 1280, { fit: "cover" }).png().toBuffer(); const file = await draftArtifact(`${scene.id}-frame.png`, bytes);
   await saveHybridReceipt(context.claim, key, asJsonObject({ submitted: true, checksum: file.checksum, estimado_usd: checked.quote.totalUsd, costo_confirmado: Boolean(generated.cost) }), true, generated.cost);
   return { bytes, prompt, reference: "", operation: key, frameChecksum: file.checksum };

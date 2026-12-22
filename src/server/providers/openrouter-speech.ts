@@ -1,3 +1,4 @@
+import { usdInput } from "@/server/domain/money";
 import type { SpeechCapability } from "@/interfaces/media.interface";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ const speechOutput = z.object({ type: z.literal("speech"), supported_parameters:
   response_format: z.object({ values: z.array(z.string()) }),
   timestamp_granularities: z.object({ values: z.array(z.string()) }),
 }) });
-const timedAudio = z.object({ audio: z.base64().min(1).max(14_000_000), media_type: z.literal("audio/mpeg"),
+const timedAudio = z.object({ usage: z.object({ cost: usdInput.nullish() }).nullish(), audio: z.base64().min(1).max(14_000_000), media_type: z.literal("audio/mpeg"),
   words: z.array(z.object({ text: z.string().min(1), start: z.number().nonnegative(), end: z.number().nonnegative() })).min(1).max(5000) });
 const BASE = mediaBase + "/audio/speech";
 
@@ -53,7 +54,7 @@ export async function synthesizeOpenRouterSpeech(studio: string, input: { text: 
     const marks = parsed.data.words.map(word => ({ w: word.text, s: word.start, e: word.end }));
     if (duration < .1 || duration > 120 || marks.some((mark, index) => mark.s < (marks[index - 1]?.s ?? 0) || mark.e <= mark.s || mark.e > duration + .25))
       throw new StageFailure("OPENROUTER_SPEECH_INVALID", "La duración y las marcas de voz no coinciden.");
-    return { pcm, marks, estimated: false };
+    return { pcm, marks, estimated: false, cost: parsed.data.usage?.cost ?? undefined };
   } finally { await dropRenderDirectory(directory); }
 }
 

@@ -21,7 +21,7 @@ import { MOODBOARD_AXES, moodboardAxis } from "@/server/domain/moodboard";
 import { ApiError } from "@/server/errors/api-error";
 import { notFound } from "@/server/http/route";
 import { briefOptions, calculateBrief, ingest, selectModel, voiceOptions } from "@/server/pipeline/text";
-import { assertReviewedOperations, performanceSamples, voiceRate } from "@/server/repository/accounting.repository";
+import { assertReviewedOperations, performanceSamples, speechRate, voiceRate } from "@/server/repository/accounting.repository";
 import { findProject, findActivePreset, saveStepFields, touchProject, type ProjectDetails } from "@/server/repository/project.repository";
 import { assertProjectIdle, cancelJob, findDedupe, getStudioJob, insertJob, JOB_KEY_CONFLICT, listStudioJobs } from "@/server/repository/job.repository";
 import { writeStudio } from "@/server/repository/studio.repository";
@@ -216,25 +216,29 @@ async function planDetails(database: Database, studioId: string, project: Projec
     }
   }
   let rate: string | null = null;
-  if (usesVoice) rate = effectiveVoice.proveedor === "openrouter" ? (effectiveVoice.modelo_openrouter === "elevenlabs/eleven-v4" ? "0.00008" : "0.00004") : voiceRate();
+  if (usesVoice) {
+    rate = effectiveVoice.proveedor !== "openrouter" ? voiceRate() : mode === "fixture"
+      ? (effectiveVoice.modelo_openrouter === "elevenlabs/eleven-v4" ? "0.00008" : "0.00004")
+      : effectiveVoice.modelo_openrouter ? await speechRate(database, studioId, effectiveVoice.modelo_openrouter) : null;
+  }
   let estimatedUsd: string | null = null;
   if (usesVoice && rate) estimatedUsd = voiceCost(rate, estimatedCharacters);
   if (!usesVoice) estimatedUsd = "0";
   const usesImage = command.tipo === "cast-frame" || !layered && (command.tipo === "moodboard" || (plan.steps.includes("assets") && ["step", "pipeline"].includes(command.tipo)));
   const usesRender = plan.steps.includes("render");
   let imageRate: string | undefined;
-  let imageEstimate = "0";
+  let imageEstimate: string | null = "0";
   if (usesImage && command.tipo !== "cast-frame") {
     const settings = imageOptions({ ...snapshot(plan.signed.get("assets")?.params ?? {}).json, ...command.opciones.visual });
     if (settings.referencias.length > settings.model.referencias) throw new ApiError(400, "OPENROUTER_REFERENCES", "El modelo elegido admite menos referencias.");
-    imageRate = settings.unitPrice;
+    imageRate = mode === "fixture" ? settings.unitPrice : undefined;
     const current = project.steps.find((row) => row.key === "assets");
     const stored = z.array(z.unknown()).safeParse(asJsonObject(current?.outputs ?? {}).escenas).data;
     const suggested = Math.max(1, Math.ceil(brief.duracion_objetivo_s / 8));
     const requested = command.opciones.units?.length ?? stored?.length ?? suggested;
     let images = requested;
     if (command.tipo === "moodboard") images = z.array(moodboardAxis).safeParse(command.opciones.visual?.ejes).data?.length ?? MOODBOARD_AXES.length;
-    imageEstimate = voiceCost(imageRate, images);
+    imageEstimate = imageRate ? voiceCost(imageRate, images) : null;
   }
   const stageMs: number[] = [];
   for (const step of plan.steps) {
@@ -253,6 +257,7 @@ async function planDetails(database: Database, studioId: string, project: Projec
   });
   let reportedCharacters = 0;
   const impedimentos: { que: string }[] = [];
+  if (usesVoice && rate == null) impedimentos.push({ que: "Configurá el precio por carácter del modelo de voz de OpenRouter." });
   if (usesVoice) reportedCharacters = estimatedCharacters;
   const summary = {
     pasos: plan.steps, tareas: plan.steps.map((step, index) => ({ id: step, nombre: labels[step], segundos: stageMs[index] / 1000 })),
@@ -288,6 +293,7 @@ export async function enqueueJob(studioId: string, command: Command, dedupeKey?:
     await assertProjectIdle(database, project.id);
     const plan = await planDetails(database, studioId, project, command);
     if (!plan.steps.length) throw NO_WORK;
+    if (plan.usesVoice && plan.rate == null) throw new ApiError(409, "PRICE_UNKNOWN", "Configurá la tarifa de voz de OpenRouter para este modelo.");
     if (plan.usesVoice || plan.usesImage) {
       await assertReviewedOperations(database, project.id);
     }
