@@ -3,7 +3,8 @@
 Estudio privado de video en Next.js con PostgreSQL, Prisma y un worker
 TypeScript. El acceso está en `/login` y la pantalla principal en `/shorts`.
 El estudio crea videos verticales para YouTube Shorts y TikTok desde una idea,
-con selector de 30, 45 o 60 segundos. La biblioteca anterior sigue en `/studio`.
+con [idea asistida y guion verificable](docs/COD-1755.md) para narraciones de
+35 a 45 segundos. La biblioteca anterior sigue en `/studio`.
 
 ## Verificar una instalación después de mover el repositorio
 

@@ -7,6 +7,8 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import pg from "pg";
 import { z } from "zod";
+import { defaultVoice } from "@/schemas/speech.schema";
+import { setTariff } from "@/server/repository/accounting.repository";
 import { getPrisma } from "@/lib/prisma";
 import { readDatabaseUrl } from "@/server/config/environment";
 import { chainInput, createJobInput, viewJob } from "@/server/domain/job";
@@ -121,6 +123,10 @@ test("la entrada de Shorts conserva etapa y diagnóstico de proveedor, JSON y va
     assert.deepEqual((await planJob(studioId, command("voz"))).pasos, ["voz", "revision_audio"]);
     assert.deepEqual((await planJob(studioId, command("guion"))).pasos, []);
     assert.ok((await planJob(studioId, command("video", "todo"))).pasos.includes("guion"), "Volver a generar explícitamente sigue incluyendo el guion.");
+    await assert.rejects(enqueueJob(studioId, command("video")), { code: "PRICE_UNKNOWN" });
+    await setTariff(studioId, { tts: {
+      proveedor: defaultVoice.proveedor, modelo: defaultVoice.modelo_openrouter, usd_por_caracter: "0.00004",
+    } });
     const continued = await enqueueJob(studioId, command("video"));
     assert.deepEqual((await database.job.findUniqueOrThrow({ where: { id: continued.trabajo_id } })).steps, remaining);
     await cancelJob(studioId, continued.trabajo_id);

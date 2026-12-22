@@ -1,4 +1,4 @@
-import { shortRequestSchema } from "@/schemas/short.schema";
+import { studioShortRequest } from "@/schemas/short.schema";
 import { jsonBody, studioRoute } from "@/server/http/route";
 import { createShort, shortsForStudio } from "@/server/services/short.service";
 import { jsonResponse } from "@/utils/handlers/apiError.handler";
@@ -12,5 +12,5 @@ export function GET(request: Request) {
 }
 
 export function POST(request: Request) {
-  return studioRoute(request, true, async (studioId) => jsonResponse(await createShort(studioId, await jsonBody(request, shortRequestSchema)), 201));
+  return studioRoute(request, true, async (studioId) => jsonResponse(await createShort(studioId, await jsonBody(request, studioShortRequest)), 201));
 }

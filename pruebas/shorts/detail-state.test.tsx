@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import React, { createElement } from "react";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { parseHTML } from "linkedom";
 import axios, { AxiosError, type AxiosRequestConfig } from "axios";
 import type { ShortSummary } from "@/interfaces/short.interface";
 
@@ -23,29 +24,36 @@ test("el modal deja el spinner al fallar, reintenta solo la carga y reabre el mi
   };
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { value: true, configurable: true });
   Object.defineProperty(globalThis, "self", { value: globalThis, configurable: true });
-  Object.defineProperty(globalThis, "window", { value: { location: { href: "http://studio.test/shorts" }, history: { replaceState: () => {} }, setInterval, clearInterval }, configurable: true });
+  const dom = parseHTML("<html><body><main></main></body></html>");
+  const container = dom.document.querySelector("main");
+  assert.ok(container);
+  const testWindow = Object.create(dom.window, {
+    location: { value: new URL("http://studio.test/shorts") },
+    history: { value: { replaceState: () => {} } },
+  });
+  Object.defineProperty(globalThis, "window", { value: testWindow, configurable: true });
   const { useShortStudio } = await import("@/hooks/use-short-studio");
   const { ShortDetailState } = await import("@/components/studio/short-detail-state");
   let state: ReturnType<typeof useShortStudio>;
-  let renderer: ReactTestRenderer | undefined;
+  const renderer = createRoot(container);
   function Harness() {
     state = useShortStudio([short], short.id);
     return <ShortDetailState loading={state.loading} error={state.detailError} hasDetail={Boolean(state.detail)} job={state.selected?.trabajo} retry={state.reloadDetail}><p>Detalle recuperado</p></ShortDetailState>;
   }
   try {
-    await act(async () => { renderer = create(createElement(Harness)); });
+    await act(async () => { renderer.render(<Harness />); });
     assert.equal(state!.loading, false);
     assert.ok(state!.detailError);
-    let rendered = JSON.stringify(renderer?.toJSON());
+    let rendered = container.textContent;
     assert.ok(rendered.includes("No se pudo abrir este short")); assert.ok(rendered.includes("Reintentar carga"));
     assert.ok(rendered.includes("El short se detuvo en")); assert.ok(rendered.includes("guion esperado"));
     assert.ok(!rendered.includes("Abriendo tu short"));
-    const retry = renderer!.root.findAllByType("button").find((button) => button.children.includes("Reintentar carga"));
+    const retry = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Reintentar carga");
     assert.ok(retry);
     fail = false;
-    await act(async () => { retry.props.onClick(); });
+    await act(async () => { retry.click(); });
     assert.equal(state!.loading, false); assert.equal(state!.detail?.proyecto.id, short.id);
-    rendered = JSON.stringify(renderer?.toJSON());
+    rendered = container.textContent;
     assert.ok(rendered.includes("Detalle recuperado")); assert.ok(!rendered.includes("No se pudo abrir este short"));
     const before = requests.length;
     await act(async () => { state!.select(short.id); });
@@ -57,7 +65,7 @@ test("el modal deja el spinner al fallar, reintenta solo la carga y reabre el mi
     if (error instanceof AggregateError) throw error.errors[0];
     throw error;
   } finally {
-    await act(async () => { renderer?.unmount(); });
+    await act(async () => { renderer.unmount(); });
     axios.defaults.adapter = adapter;
     if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow); else Reflect.deleteProperty(globalThis, "window");
     if (previousSelf) Object.defineProperty(globalThis, "self", previousSelf); else Reflect.deleteProperty(globalThis, "self");

@@ -1,3 +1,4 @@
+import { STORY_SECONDS } from "@/constants/story.constant";
 import { speechModel } from "./speech.schema";
 import { storyStyle } from "./story-style.schema";
 import { z } from "zod";
@@ -15,6 +16,11 @@ export const shortRequestSchema = z.object({
   preset_narrativo: storyStyle.optional(), referencia: referenceUpload.optional(), elenco: castUploads.optional(),
   flujo_idea_v2: z.boolean().optional(), voz: z.object({ modo: z.enum(["automatica", "manual"]), proveedor: z.literal("openrouter").optional(), modelo: speechModel.optional(), id: z.string().max(128).optional() }).strict().optional(),
 }).strict().refine((request) => request.movimiento !== "hibrido" || request.duracion === 30, "El modo híbrido está disponible para shorts de 30 segundos.").refine((request) => !request.referencia || request.movimiento === "hibrido", "La foto requiere Híbrido automático.").refine(request => !request.elenco?.length || (request.movimiento === "hibrido" && !request.referencia), "El elenco requiere Híbrido automático. Usá referencias individuales en lugar de una foto general.");
+export const studioShortRequest = shortRequestSchema.transform(request => {
+  if (!request.flujo_idea_v2) return request;
+  return { ...request, duracion: STORY_SECONDS };
+});
+
 export const shortPlanSchema: z.ZodType<ShortPlan> = z.object({
   investigacion: z.object({ resumen: z.string().min(1).max(6000),
     fuentes: z.array(z.object({ titulo: z.string().min(1).max(240), url: z.url({ protocol: /^https?$/ }), aporte: z.string().max(1000) })).max(10),

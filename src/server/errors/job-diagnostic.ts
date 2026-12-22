@@ -37,6 +37,7 @@ const messages: Record<string, string> = {
   CODEX_TIMEOUT: "Codex agotó el tiempo de respuesta. Reintentá solo el guion o elegí otro modelo.",
   CODEX_OUTPUT_LIMIT: "La respuesta de Codex excedió el tamaño permitido. Reintentá solo el guion.",
   CODEX_INVALID_RESPONSE: "Codex no devolvió un documento JSON válido. Reintentá solo el guion.",
+  STORY_UNVERIFIED: "Guion bloqueado. Revisá la originalidad, el giro y las fuentes independientes de cada dato antes de volver a generar.",
   RESEARCH_REQUIRED: "No se confirmó la búsqueda web de la investigación. Reintentá solo el guion.",
   SHORT_RESEARCH_FAILED: "No se pudo completar la investigación. Revisá la conexión de Codex y reintentá solo el guion.",
   SHORT_PLAN_INVALID: "La respuesta no tiene el formato de guion esperado. Reintentá solo el guion desde la edición avanzada.",

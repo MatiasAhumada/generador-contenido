@@ -1,3 +1,4 @@
+import { STORY_SECONDS } from "@/constants/story.constant";
 import { shortRequestSchema } from "@/schemas/short.schema";
 import { asJsonObject } from "@/server/domain/json";
 import { shortProfile } from "@/server/domain/short";
@@ -39,7 +40,7 @@ export async function createShort(studioId: string, input: unknown) {
   const created = await createProject(studioId, {
     nombre: request.idea.replace(/\s+/g, " ").slice(0, 100), material: request.idea,
     formato: "vertical", duracion_objetivo_s: request.duracion, modelo: choice.modelo, esfuerzo: choice.esfuerzo,
-    config: { shorts: { version: 1, duration: request.duracion, style: request.estilo }, idea: request.idea, ...(automatic ? { flujo_idea_v2: true, historias_animadas: request.estilo === "comic", comic_editorial: request.estilo === "comic", editorial_fotograma_v1: request.estilo === "comic", motor_3d: request.estilo === "3d", modo_visual: "automatico", voz_automatica: voice } : { preset_narrativo: request.preset_narrativo ?? "historia_dinamica", modo_visual: request.movimiento ?? "hibrido" }) },
+    config: { shorts: { version: 1, duration: request.duracion, style: request.estilo }, idea: request.idea, ...(automatic ? { flujo_idea_v2: true, guion_verificable: request.duracion === STORY_SECONDS, historias_animadas: request.estilo === "comic", comic_editorial: request.estilo === "comic", editorial_fotograma_v1: request.estilo === "comic", motor_3d: request.estilo === "3d", modo_visual: "automatico", voz_automatica: voice } : { preset_narrativo: request.preset_narrativo ?? "historia_dinamica", modo_visual: request.movimiento ?? "hibrido" }) },
   });
   if (request.referencia) await saveReference(studioId, created.proyecto.id, request.referencia);
   for (const member of request.elenco ?? []) await editCast(studioId, created.proyecto.id, member);

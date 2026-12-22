@@ -1,3 +1,4 @@
+import { requireReviewedStory } from "./story-check";
 import { readProduction } from "@/server/domain/production-plan";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizeShortMetadata } from "./short-metadata";
@@ -154,6 +155,7 @@ async function rerecord(context: Context): Promise<StageResult> {
   const target = sections.find((section) => section.id === context.payload.section);
   if (!target) throw new StageFailure("UNKNOWN_SECTION", "No se encontró la sección de voz.");
   if (context.payload.note) blocks = await rewrite(context, blocks, target.bloques, context.payload.note);
+  requireReviewedStory(context.project, blocks);
   const byId = new Map(blocks.map((block) => [block.id, block]));
   const selected = target.bloques.flatMap((id) => {
     const block = byId.get(id);
@@ -246,6 +248,9 @@ export async function runStage(context: Context, step: VerticalStep): Promise<St
   context.signal.throwIfAborted();
   if (automaticShort(context.project.config) && ["voz", "revision_audio", "assets", "callouts", "render"].includes(step)) {
     readProduction(stepOutputs(context.project, "guion"));
+    if (asJsonObject(context.project.config).guion_verificable) {
+      requireReviewedStory(context.project, await scriptBlocks(context));
+    }
   }
   if (context.job.kind === "cast-frame") return previewCastFrame(context);
   if (!automaticShort(context.project.config) && ((["voz", "revision_audio", "assets", "callouts", "render"] as string[]).includes(step) || context.job.kind === "rewrite")) normalizeShortMetadata(context);

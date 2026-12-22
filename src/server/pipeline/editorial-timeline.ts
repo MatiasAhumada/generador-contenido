@@ -1,3 +1,6 @@
+import { MIN_STORY_SECONDS, STORY_SECONDS } from "@/constants/story.constant";
+import { asJsonObject } from "@/server/domain/json";
+import { requireReviewedStory } from "./story-check";
 import { z } from "zod";
 import { editedEditorialDirection } from "./editorial-direction-edits";
 import type { ProjectDetails } from "@/server/repository/project.repository";
@@ -11,6 +14,10 @@ export function assertSingleFrame(frame:z.output<typeof sceneFrame>,visual:strin
 export async function editorialTimeline(project:ProjectDetails){
  const audio=await sourceAudio(project);const direction=editedEditorialDirection(stepOutputs(project,"guion").direccion_automatica,stepParams(project,"guion").direccion_escenas);
  if(!audio.bloques.length||audio.duracion<=0||audio.duracion>60)throw new StageFailure("EDITORIAL_DURATION","Falta voz guardada con tiempos válidos de hasta 60 s.");
+ requireReviewedStory(project, audio.bloques);
+ if (asJsonObject(project.config).guion_verificable && (audio.duracion < MIN_STORY_SECONDS || audio.duracion > STORY_SECONDS || (audio.bloques[0].t_out ?? Infinity) > 2)) {
+   throw new StageFailure("EDITORIAL_DURATION", "El gancho debe terminar en 2 s y la narración durar entre 35 y 45 s.");
+ }
  const scenes=audio.bloques.map((block,index)=>{
   const planned=direction.escenas.find(s=>s.id===block.id.replace(/^B/,"S"));
   const start=index===0?0:block.t_in;const end=index+1===audio.bloques.length?audio.duracion:audio.bloques[index+1].t_in;
