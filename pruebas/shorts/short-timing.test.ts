@@ -13,7 +13,7 @@ import { dynamicHybridResponse, dynamicCastHybridResponse, dynamicDirectionOutpu
 import { shortPlanResponseSchema } from "@/schemas/short.schema";
 import { fixtureShortPlan, validateShortPlan } from "@/server/domain/short";
 import { quoteVideo, HYBRID_VIDEO_MODEL } from "@/server/providers/openrouter-video";
-import { tempoChain, allocateShortSeconds } from "@/server/pipeline/short-audio";
+import { allocateShortSeconds } from "@/server/pipeline/short-audio";
 import { assembleVoice, wavPcm, type AudioPart } from "@/server/pipeline/audio";
 import { voiceOptions } from "@/server/pipeline/text";
 import { readBlob } from "@/server/storage/media";
@@ -39,7 +39,7 @@ test("precio verificado superior a USD 0.60 no se convierte en bloqueo", () => {
   assert.equal(quoteVideo({ data: [{ ...model, pricing_skus: {} }] }, serving)?.totalUsd, null);
 });
 
-test("guion largo y tomas desiguales: voz completa en 30 s, marcas conservadas y aviso de velocidad", { timeout: 120_000 }, async () => {
+test("guion largo y tomas desiguales: montaje ampliado, marcas conservadas y ritmo fijo", { timeout: 120_000 }, async () => {
   const previous = process.env.STUDIO_MEDIA_ROOT; const root = await mkdtemp(join(tmpdir(), "delta-audio-fit-")); process.env.STUDIO_MEDIA_ROOT = root;
   try {
     const durations = [6, 12, 4, 18, 8, 12]; const sections: AudioPart[] = [];
@@ -52,18 +52,28 @@ test("guion largo y tomas desiguales: voz completa en 30 s, marcas conservadas y
       sections.push({ id: `SB${index + 1}`, blocks: [plan.bloques[index].id], pcm, estimated: false, marks: tokens.map((w, i) => ({ w, s: i * duration / tokens.length, e: (i + .8) * duration / tokens.length })) });
     }
     assert.equal(validateShortPlan(plan, { version: 1, duration: 30, style: "editorial" }).bloques[3].texto, plan.bloques[3].texto);
-    assert.ok(tempoChain(16).split(",").every(filter => Number(filter.split("=")[1]) <= 2));
     const slots = allocateShortSeconds(sections, 30); assert.ok(slots[3] > slots[2]);
-    const fitted = await assembleVoice(plan.bloques, sections, { claim: { id: "fixture", studioId: "fixture", leaseId: "fixture" }, projectId: "fixture", signal: new AbortController().signal, voice: voiceOptions.parse({ voz_id: "fixture-only" }), rate: null, fixture: true, slotSeconds: 5, update: async () => {} });
+    const context = { claim: { id: "fixture", studioId: "fixture", leaseId: "fixture" }, projectId: "fixture", signal: new AbortController().signal, voice: voiceOptions.parse({ voz_id: "fixture-only" }), rate: null, fixture: true, slotSeconds: 5, update: async () => {} };
+    const fitted = await assembleVoice(plan.bloques, sections, context);
     const output = fitted.outputs; const file = fitted.files.find(file => file.name === "narracion.wav")!; const pcm = wavPcm(await readBlob(file.checksum));
-    assert.equal(durationFor(pcm), 30); assert.equal(output.duracion, 30);
+    assert.ok(Math.abs(durationFor(pcm) - 48) < .2); assert.ok(Math.abs(Number(output.duracion) - durationFor(pcm)) < .001);
     const marks = output.palabras as unknown as { w: string; s: number; e: number }[];
-    assert.equal(marks.map(mark => mark.w).join(" "), plan.bloques.map(block => block.texto).join(" ")); assert.ok(marks.every(mark => mark.e <= 30 && mark.s <= mark.e));
+    assert.equal(marks.map(mark => mark.w).join(" "), plan.bloques.map(block => block.texto).join(" ")); assert.ok(marks.every(mark => mark.e <= durationFor(pcm) + .001 && mark.s <= mark.e));
     assert.ok((output.avisos_audio as unknown[]).length > 0);
     // atempo preserves pitch: the synthetic voiced tone remains near 220 Hz after acceleration.
     const start = Math.round(.5 * SAMPLE_RATE); const end = start + SAMPLE_RATE; let crossings = 0;
     for (let sample = start + 1; sample < end; sample++) if (pcm.readInt16LE((sample - 1) * 2) < 0 && pcm.readInt16LE(sample * 2) >= 0) crossings++;
     assert.ok(crossings > 200 && crossings < 240, `pitch=${crossings}`);
+    const automatic = await assembleVoice(plan.bloques, sections.map((part, index) => ({
+      ...part, pcm: part.pcm.subarray(0, (index ? 4 : 1) * SAMPLE_RATE * 2),
+      marks: [{ w: String(index), s: 0, e: index ? 4 : 1 }],
+    })), { ...context, flexibleDuration: true, minimumSeconds: 35, voice: voiceOptions.parse({ voz_id: "fixture-only", velocidad: "fast" }) });
+    assert.equal(automatic.outputs.duracion, 35);
+    const segments = automatic.outputs.secciones;
+    assert.ok(Array.isArray(segments));
+    assert.ok(segments.every(segment => typeof segment === "object" && segment && "ritmo_aplicado" in segment && segment.ritmo_aplicado === 1.5));
+    const hook = segments[0];
+    assert.ok(hook && typeof hook === "object" && "t_out" in hook && Number(hook.t_out) < 1);
   } finally { if (previous === undefined) delete process.env.STUDIO_MEDIA_ROOT; else process.env.STUDIO_MEDIA_ROOT = previous; await rm(root, { recursive: true, force: true }); }
 });
 

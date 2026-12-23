@@ -9,7 +9,7 @@ import { catalogLimits, headers, mediaBase, mediaResponse } from "./openrouter-c
 import { speechModel, type SpeechModel } from "@/schemas/speech.schema";
 import { dropRenderDirectory, makeRenderDirectory } from "@/server/storage/exports";
 import { ffmpeg } from "@/server/pipeline/media-process";
-import { durationFor, SAMPLE_RATE, type Synthesis } from "@/server/domain/pcm";
+import { durationFor, estimatedMarks, SAMPLE_RATE, type Synthesis } from "@/server/domain/pcm";
 
 export { speechModel };
 
@@ -20,7 +20,7 @@ const speechOutput = z.object({ type: z.literal("speech"), supported_parameters:
   timestamp_granularities: z.object({ values: z.array(z.string()) }),
 }) });
 const timedAudio = z.object({ usage: z.object({ cost: usdInput.nullish() }).nullish(), audio: z.base64().min(1).max(14_000_000), media_type: z.literal("audio/mpeg"),
-  words: z.array(z.object({ text: z.string().min(1), start: z.number().nonnegative(), end: z.number().nonnegative() })).min(1).max(5000) });
+  words: z.array(z.object({ text: z.string().min(1), start: z.number().nonnegative(), end: z.number().nonnegative() })).max(5000).nullish() });
 const BASE = mediaBase + "/audio/speech";
 
 export async function openRouterSpeechVoices(model: SpeechModel, signal?: AbortSignal) {
@@ -51,10 +51,10 @@ export async function synthesizeOpenRouterSpeech(studio: string, input: { text: 
     await ffmpeg(["-i", "speech.mp3", "-f", "s16le", "-ar", String(SAMPLE_RATE), "-ac", "1", "speech.pcm"], directory, signal);
     const pcm = await readFile(join(directory, "speech.pcm"));
     const duration = durationFor(pcm);
-    const marks = parsed.data.words.map(word => ({ w: word.text, s: word.start, e: word.end }));
+    const marks = (parsed.data.words ?? []).map(word => ({ w: word.text, s: word.start, e: word.end }));
     if (duration < .1 || duration > 120 || marks.some((mark, index) => mark.s < (marks[index - 1]?.s ?? 0) || mark.e <= mark.s || mark.e > duration + .25))
       throw new StageFailure("OPENROUTER_SPEECH_INVALID", "La duración y las marcas de voz no coinciden.");
-    return { pcm, marks, estimated: false, cost: parsed.data.usage?.cost ?? undefined };
+    return { pcm, marks: marks.length ? marks : estimatedMarks(input.text, duration), estimated: !marks.length, cost: parsed.data.usage?.cost ?? undefined };
   } finally { await dropRenderDirectory(directory); }
 }
 

@@ -18,7 +18,7 @@ import { optimizeImage } from "./images";
 import { ffmpeg, mediaEnvironment } from "./media-process";
 import { shortProfile } from "@/server/domain/short";
 import { shortPlanSchema } from "@/schemas/short.schema";
-import { shortMusic } from "./short-music";
+import { duckMusic, shortMusic } from "./short-music";
 import { renderMotionClip, verifySceneMotion } from "./motion-render";
 import { renderThreeClip } from "./three-render";
 import { automaticShort } from "./automatic-short";
@@ -44,27 +44,56 @@ function subtitleTime(seconds: number) {
   return `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}.${String(centiseconds % 100).padStart(2, "0")}`;
 }
 
-function subtitles(scenes: Composition[], size: { width: number; height: number }, graphics: z.output<typeof graphicsOptions>, story = false) {
+function captionPages(text: string, capacity: number) {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.replace(/[\\{}]/gu, " ").split(/\s+/u).filter(Boolean)) {
+    if (line && line.length + 1 + word.length <= capacity) {
+      line += " " + word;
+      continue;
+    }
+    if (line) lines.push(line);
+    const chars = Array.from(word);
+    while (chars.length > capacity) lines.push(chars.splice(0, capacity).join(""));
+    line = chars.join("");
+  }
+  if (line) lines.push(line);
+  const pages: string[][] = [];
+  for (let i = 0; i < lines.length; i += 2) pages.push(lines.slice(i, i + 2));
+  return pages;
+}
+
+export function subtitles(scenes: Pick<Composition, "subtitulos">[], size: { width: number; height: number }, graphics: z.output<typeof graphicsOptions>, story = false) {
   const hex = graphics.paleta.texto.slice(1).match(/../g)?.reverse().join("") ?? "FFFFFF";
   const accent = graphics.paleta.acento.slice(1).match(/../g)?.reverse().join("") ?? "E0E37D";
-  const fontSize = Math.max(12, Math.round(Math.min(size.width, size.height) * graphics.subtitulo_tam / 560));
-  const margin = Math.round(size.height * 0.10);
-  const lines = scenes.flatMap((scene) => scene.subtitulos.map((caption) => {
-    const clean = caption.texto.replace(/[\\{}\r\n]/gu, " ");
-    const parts = clean.split(/\s+/u).filter(Boolean);
-    const accentIndex = parts.findIndex(word => word.replace(/[^\p{L}]/gu, "").length >= 4);
-    const content = story && accentIndex >= 0 ? parts.map((word, index) => index === accentIndex ? `{\\1c&H00${accent}&}${word}{\\1c&H00FFFFFF&}` : word).join(" ") : clean;
-    return `Dialogue: 0,${subtitleTime(caption.t_in)},${subtitleTime(caption.t_out)},Default,,0,0,0,,${content}`;
+  const side = Math.ceil(size.width * .1);
+  const margin = Math.ceil(size.height * .2);
+  const fontSize = Math.max(12, Math.round(Math.min(size.width, size.height) * Math.min(34, graphics.subtitulo_tam) / 560));
+  const capacity = Math.max(1, Math.floor((size.width - 2 * side - 12) / (fontSize * 1.1)));
+  const lines = scenes.flatMap(scene => scene.subtitulos.flatMap(caption => {
+    const pages = captionPages(caption.texto, capacity);
+    if (!pages.length) return [];
+    const span = (caption.t_out - caption.t_in) / pages.length;
+    return pages.map((page, index) => {
+      let highlighted = false;
+      const content = page.map(line => line.split(" ").map(word => {
+        if (!story || highlighted || word.replace(/[^\p{L}]/gu, "").length < 4) return word;
+        highlighted = true;
+        return `{\\1c&H00${accent}&}${word}{\\1c&H00FFFFFF&}`;
+      }).join(" ")).join("\\N");
+      const start = caption.t_in + span * index;
+      return `Dialogue: 0,${subtitleTime(start)},${subtitleTime(start + span)},Default,,0,0,0,,${content}`;
+    });
   }));
   return { lines, text: `[Script Info]
 ScriptType: v4.00+
 PlayResX: ${size.width}
 PlayResY: ${size.height}
-WrapStyle: 0
+WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Verdana,${fontSize},&H00${story ? "FFFFFF" : hex},&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,${story ? 5 : 3},1,2,18,18,${margin},1
+Style: Default,Verdana,${fontSize},&H00${story ? "FFFFFF" : hex},&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,${story ? 5 : 3},1,2,${side},${side},${margin},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -144,12 +173,18 @@ async function mixAudio(context: StageContext, settings: z.output<typeof renderS
   const labels = ["[voice]"];
   const sound = settings.sonido;
   if (!sound.activo) return { inputs, filter: tracks.join(";"), label: labels[0] };
-  const musicPath = sound.musica || z.string().safeParse(stepOutputs(context.project, "callouts").musica).data;
+  const localTrack = z.string().safeParse(stepOutputs(context.project, "callouts").musica).data;
+  const musicPath = sound.musica || localTrack;
+  if (automaticShort(context.project.config) && musicPath && musicPath !== localTrack
+    && !sound.fuentes.some(source => source.archivo === musicPath && source.licencia.trim())) {
+    throw new StageFailure("SHORT_MUSIC_LICENSE", "Falta la licencia de la música elegida. Usá la pista local o desactivá el sonido de fondo.");
+  }
   if (musicPath) {
     const music = await projectArtifact(context, musicPath);
     await copyBlob(music.checksum, join(directory, "soundtrack.audio"));
     inputs.push("-stream_loop", "-1", "-i", "soundtrack.audio");
-    tracks.push(`[2:a]volume=${sound.volumen},atrim=duration=${duration}[music]`);
+    tracks.push(...duckMusic(sound.volumen, duration));
+    labels[0] = "[narration]";
     labels.push("[music]");
   }
   for (const [index, effect] of sound.efectos.entries()) {
@@ -174,7 +209,7 @@ export async function makeCallouts(context: StageContext): Promise<StageResult> 
   const profile = shortProfile(context.project.config);
   if (profile) {
     const plan = shortPlanSchema.parse(stepOutputs(context.project, "guion").short_plan);
-    files.push(await draftArtifact("musica.wav", shortMusic(plan.musica, profile.duration)));
+    files.push(await draftArtifact("musica.wav", shortMusic(plan.musica, (await sourceAudio(context.project)).duracion)));
     outputs.musica = "musica.wav";
     outputs.musica_plan = asJsonObject(plan.musica);
   }
@@ -275,7 +310,7 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
     await context.update(0.90, "Mezclando audio y subtítulos");
     await writeFile(join(directory, "clips.txt"), clips.map((name) => `file '${name}'`).join("\n"));
     await writeFile(join(directory, "subtitulos.ass"), subtitlesFile.text);
-    const duration = Math.max(renderedFrames + tailFrames, Math.round(audio.duracion * settings.fps)) / settings.fps;
+    const duration = Math.max(renderedFrames + tailFrames, Math.ceil(audio.duracion * settings.fps)) / settings.fps;
     const mixed = await mixAudio(context, settings, directory, duration);
     const videoFilter = subtitlesFile.lines.length ? "[0:v]ass=subtitulos.ass[v]" : "[0:v]null[v]";
     await ffmpeg(["-f", "concat", "-safe", "1", "-i", "clips.txt", ...mixed.inputs, "-filter_complex", `${videoFilter};${mixed.filter}`,

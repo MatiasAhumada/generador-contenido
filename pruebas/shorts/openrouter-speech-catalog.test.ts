@@ -80,3 +80,26 @@ test("401, 429 y timeout se comunican sin filtrar la clave ni reintentar", async
   }
   assert.equal(calls.mock.callCount(), 9);
 });
+
+test("v4 Turbo y v4 comparan la misma frase en español sin acelerar en origen ni perder cifras sin marcas", async context => {
+  const text = "A las 12:30, llegaron 25 personas. ¿La última?";
+  const audio = execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=4", "-f", "mp3", "pipe:1"], { windowsHide: true });
+  for (const id of [model, "elevenlabs/eleven-v4"] as const) {
+    const get = context.mock.method(axios, "get", async () => ({ data: { ...catalog([defaultVoice.voz_openrouter]), id } }));
+    const post = context.mock.method(axios, "post", async (_url: string, body: Record<string, unknown>) => {
+      assert.equal(body.model, id);
+      assert.equal(body.input, text);
+      assert.equal(body.voice, defaultVoice.voz_openrouter);
+      assert.match(JSON.stringify(body.provider), /"language_code":"es"/);
+      assert.equal(body.speed, undefined);
+      return { data: { audio: audio.toString("base64"), media_type: "audio/mpeg" } };
+    });
+    const take = await synthesizeOpenRouterSpeech("qa", { model: id, text, voice: defaultVoice.voz_openrouter }, signal, authorize);
+    assert.equal(post.mock.callCount(), 1);
+    assert.equal(take.estimated, true);
+    assert.equal(take.marks.map(mark => mark.w).join(" "), text);
+    assert.equal(take.marks.at(-1)?.e, durationFor(take.pcm));
+    get.mock.restore();
+    post.mock.restore();
+  }
+});

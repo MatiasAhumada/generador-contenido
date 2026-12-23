@@ -1,3 +1,4 @@
+import { MIN_STORY_SECONDS } from "@/constants/story.constant";
 import { requireReviewedStory } from "./story-check";
 import { readProduction } from "@/server/domain/production-plan";
 import { setTimeout as delay } from "node:timers/promises";
@@ -141,6 +142,7 @@ function speechContext(context: Context): SpeechContext {
   return {
     claim: context.claim, projectId: context.project.id, signal: context.signal, rate: context.payload.rateUsd,
     fixture: context.payload.providerMode === "fixture", voice: voiceOptions.parse(context.payload.effectiveVoice),
+    minimumSeconds: asJsonObject(context.project.config).guion_verificable ? MIN_STORY_SECONDS : undefined,
     update: context.update, flexibleDuration: automaticShort(context.project.config), slotSeconds: automaticShort(context.project.config) ? Number(asJsonObject(asJsonObject(context.project.config).shorts).duration) / Math.max(1, z.array(z.unknown()).safeParse(stepOutputs(context.project, "guion").bloques).data?.length ?? 1) : shortProfile(context.project.config) && SHORT_SCENE_SECONDS,
     directions: { ...directions, ...custom },
   };
@@ -179,10 +181,12 @@ async function rerecord(context: Context): Promise<StageResult> {
     if (section.archivo && section.marcas) {
       const path = stageArtifactPath(context.project, "voz", section.archivo.split("/").at(-1) ?? section.archivo);
       parts.push({ id: section.id, blocks: section.bloques, pcm: wavPcm(await projectBlob(context, path)),
-        marks: section.marcas, estimated: Boolean(section.estimadas), directed: Boolean(section.dirigida) });
+        marks: section.marcas, estimated: Boolean(section.estimadas), directed: Boolean(section.dirigida),
+        playbackRate: section.ritmo_aplicado, originalSeconds: section.duracion_original });
       continue;
     }
-    parts.push(localPart(section.id, section.bloques, original, { start: section.t_in, end: section.t_out }, words, Boolean(section.estimadas)));
+    parts.push({ ...localPart(section.id, section.bloques, original, { start: section.t_in, end: section.t_out }, words, Boolean(section.estimadas)),
+      directed: Boolean(section.dirigida), playbackRate: section.ritmo_aplicado, originalSeconds: section.duracion_original });
   }
   const result = await assembleVoice(blocks, parts, speech);
   if (context.payload.note) {

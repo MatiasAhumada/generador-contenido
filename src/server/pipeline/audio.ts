@@ -23,6 +23,7 @@ export const sectionSchema = z.object({
   id: z.string(), bloques: z.array(z.string()).min(1), archivo: z.string().optional(),
   t_in: z.number().nonnegative(), t_out: z.number().nonnegative(),
   marcas: z.array(wordMark).optional(), estimadas: z.boolean().optional(), dirigida: z.boolean().optional(),
+  ritmo_aplicado: z.number().positive().optional(), duracion_original: z.number().positive().optional(),
 });
 const receiptSchema = z.object({ checksum, bytes: z.string().regex(/^\d+$/), marks: z.array(wordMark), estimated: z.boolean() });
 
@@ -32,6 +33,7 @@ export interface SpeechContext {
   update: (fraction: number, message: string) => Promise<void>;
   slotSeconds?: number;
   flexibleDuration?: boolean;
+  minimumSeconds?: number;
   directions?: Record<string, VoiceBeat>;
 }
 function selectedVoice(context: SpeechContext) {
@@ -112,7 +114,7 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
   const characters = Array.from(text).length;
   const ids = blocks.map((block) => block.id);
   const selection = selectedVoice(context);
-  const operation = `voice:${id}:${createHash("sha256").update(JSON.stringify({ text, proveedor: context.voice.proveedor, modelo: selection.model, voz: selection.id, velocidad: context.voice.velocidad, idioma: context.voice.idioma })).digest("hex")}`;
+  const operation = `voice:${id}:${createHash("sha256").update(JSON.stringify({ text, proveedor: context.voice.proveedor, modelo: selection.model, voz: selection.id, velocidad: context.slotSeconds ? "normal" : context.voice.velocidad, idioma: context.voice.idioma })).digest("hex")}`;
   const previousJobReceipt = await jobReceipt(context.claim.id, id);
   if (previousJobReceipt) return restoreSection(id, ids, previousJobReceipt);
   const previousReceipt = await completedReceipt(context.projectId, operation);
@@ -126,7 +128,7 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
   try {
     context.signal.throwIfAborted();
     let reply;
-    if (context.fixture) reply = await fixtureVoice(text, context.voice, context.signal);
+    if (context.fixture) reply = await fixtureVoice(text, context.slotSeconds ? { ...context.voice, velocidad: "normal" } : context.voice, context.signal);
     else reply = await speech.synthesize(context.claim.studioId, { text, model: speechModel.parse(selection.model), voice: selection.id }, context.signal);
     const chunk = await draftArtifact(`${id}.pcm`, reply.pcm);
     const receipt = asJsonObject({ checksum: chunk.checksum, bytes: chunk.bytes.toString(), marks: reply.marks, estimated: reply.estimated });
@@ -197,12 +199,28 @@ export async function assembleVoice(blocks: ScriptBlock[], sections: AudioPart[]
   let byteCount = 0;
   const byId = new Map(blocks.map((block) => [block.id, block]));
   let added = 0;
-  const target = context.slotSeconds ? Math.max(context.slotSeconds * sections.length, context.flexibleDuration ? sections.reduce((sum, part) => sum + durationFor(part.pcm), 0) / 1.45 : 0) : 0;
-  const slots = context.slotSeconds ? allocateShortSeconds(sections, target, context.directions) : [];
+  const target = (context.slotSeconds ?? 0) * sections.length;
+  const slots = target && !context.flexibleDuration ? allocateShortSeconds(sections, target, context.directions) : [];
+  const speed = ["fast", "fastest"].includes(context.voice.velocidad) ? 1.5 : 1.25;
+  const prepared: AudioPart[] = [];
   for (const [index, saved] of sections.entries()) {
-    let part = saved;
+    const direction = context.directions?.[saved.blocks[0]];
+    prepared.push(context.slotSeconds ? await directShortAudio(saved, slots[index] ?? 0,
+      direction ?? { intencion: "natural", pausa_antes: 0, pausa_despues: 0, ritmo: 1, frases: [] },
+      context.signal, speed) : saved);
+  }
+  // Spread any minimum running time over scene breaks, leaving the hook untouched.
+  let remaining = Math.max(0, Math.round((context.minimumSeconds ?? 0) * SAMPLE_RATE)
+    - prepared.reduce((samples, part) => samples + part.pcm.length / 2, 0));
+  for (const [index, source] of prepared.entries()) {
+    const part = { ...source };
     const direction = context.directions?.[part.blocks[0]];
-    if (context.slotSeconds) part = await directShortAudio(saved, slots[index], direction ?? { intencion: "natural", pausa_antes: 0, pausa_despues: 0, ritmo: 1, frases: [] }, context.signal);
+    if (index > 0 && remaining) {
+      const extra = Math.ceil(remaining / (prepared.length - index));
+      part.pcm = Buffer.concat([part.pcm, Buffer.alloc(extra * 2)]);
+      remaining -= extra;
+      added += extra / SAMPLE_RATE;
+    }
     context.signal.throwIfAborted();
     if (!context.slotSeconds && index && context.voice.hueco_minimo > 0) {
       const pause = Buffer.alloc(Math.round(context.voice.hueco_minimo * SAMPLE_RATE) * 2);
@@ -230,15 +248,18 @@ export async function assembleVoice(blocks: ScriptBlock[], sections: AudioPart[]
     const filename = `${part.id}.wav`;
     if (!preview) files.push(await draftArtifact(filename, encodeWav(part.pcm)));
     sectionMeta.push({ id: part.id, bloques: part.blocks, archivo: filename, t_in: rounded(start), t_out: rounded(end),
-      marcas: part.marks, estimadas: part.estimated, dirigida: Boolean(part.directed), ritmo_aplicado: part.playbackRate ?? 1, duracion_original: part.originalSeconds ?? durationFor(saved.pcm), metricas: pcmMetrics(part.pcm), ...(direction && { direccion: direction }) });
+      marcas: part.marks, estimadas: part.estimated, dirigida: Boolean(part.directed), ritmo_aplicado: part.playbackRate ?? 1, duracion_original: part.originalSeconds ?? durationFor(part.pcm), metricas: pcmMetrics(part.pcm), ...(direction && { direccion: direction }) });
   }
   let audio = "narracion.wav";
   if (preview) audio = "preview.wav";
   files.push(await draftArtifact(audio, encodeWav(Buffer.concat(chunks, byteCount))));
-  const output = asJsonObject({ pista: audio, archivo: audio, audio, meta: "audio_meta.json", duracion: rounded(byteCount / (SAMPLE_RATE * 2)),
+  const duration = rounded(byteCount / (SAMPLE_RATE * 2));
+  const output = asJsonObject({ pista: audio, archivo: audio, audio, meta: "audio_meta.json", duracion: duration,
     palabras: marks, bloques: allBlocks, secciones: sectionMeta, controles: { ...context.voice, ...(context.voice.proveedor === "cartesia" && { voz_id: effectiveVoiceId(context.voice) }) },
     simulado: context.fixture, estimadas: sections.some((part) => part.estimated), silencio_anadido: rounded(added),
-    marcas_tts: {}, avisos_marcas: [], avisos_audio: [...(context.flexibleDuration && target > (context.slotSeconds ?? 0) * sections.length + .01 ? [`El montaje se amplió a ${target.toFixed(1)} s para conservar la narración completa.`] : []), ...sectionMeta.filter(section => section.ritmo_aplicado > 1.5).map(section => `La sección ${section.id} se reproduce a ${section.ritmo_aplicado.toFixed(2)}× para conservar todo el texto.`)], resumen: `${marks.length} palabras de audio` });
+    marcas_tts: {}, avisos_marcas: sections.some(part => part.estimated) ? ["Los tiempos de palabras son estimados."] : [],
+    avisos_audio: target && duration > target + .01 ? [`El montaje se amplió a ${duration.toFixed(1)} s para conservar la narración completa.`] : [],
+    resumen: `${marks.length} palabras de audio` });
   files.push(await jsonDraft("audio_meta.json", output));
   return { outputs: output, files, size: marks.length };
 }

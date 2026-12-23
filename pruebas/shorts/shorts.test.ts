@@ -43,12 +43,12 @@ test("ajusta voz sin cortar palabras y conserva las marcas dentro de los cinco s
     pcm: Buffer.alloc(SAMPLE_RATE * 2 * 15),
     marks: [...part.marks, { w: "final", s: 14, e: 14.9 }],
   }, 5, new AbortController().signal);
-  assert.equal(durationFor(longTake.pcm), 5);
+  assert.ok(Math.abs(durationFor(longTake.pcm) - 12) < .1);
   assert.equal(longTake.originalSeconds, 15);
-  assert.ok(longTake.playbackRate && longTake.playbackRate >= 3);
+  assert.equal(longTake.playbackRate, 1.25);
   assert.deepEqual(longTake.marks.map(mark => mark.w), ["prueba", "final"]);
   const last = longTake.marks[1];
-  assert.ok(last.s > longTake.marks[0].e && last.s < last.e && last.e <= 5);
+  assert.ok(last.s > longTake.marks[0].e && last.s < last.e && last.e <= durationFor(longTake.pcm));
 });
 
 test("Codex investiga con búsqueda live, mantiene el sandbox y rechaza una investigación sin herramienta", async () => {

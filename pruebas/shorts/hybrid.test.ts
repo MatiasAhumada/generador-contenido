@@ -82,7 +82,8 @@ test("flujo híbrido único, reservas concurrentes, recuperación sin reenvío, 
   try {
     await admin.query(`CREATE DATABASE "${name}"`); created = true; await schema.connect();
     for (const entry of (await readdir("prisma/migrations", { withFileTypes: true })).filter((entry) => entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) await schema.query(await readFile(join("prisma/migrations", entry.name, "migration.sql"), "utf8"));
-    Object.assign(process.env, { DATABASE_URL: connection.href, STUDIO_PROVIDER_MODE: "fixture", STUDIO_MEDIA_ROOT: join(root, "media"), STUDIO_EXPORT_ROOT: join(root, "exports"), STUDIO_MOTION_PREVIEW_ROOT: join(root, "previews"), STUDIO_DIAGNOSTIC_ROOT: join(root, "diagnostics"), STUDIO_SECRET_KEY: randomBytes(32).toString("base64"), STUDIO_PROVIDER_ACCOUNTS: "{}", STUDIO_FIXTURE_DELAY_MS: "0", R2_ENDPOINT: "", R2_ACCESS_KEY_ID: "", R2_SECRET_ACCESS_KEY: "", R2_BUCKET_NAME: "", R2_PUBLIC_URL: "" });
+    // Three independent projects share the fixture studio. Keep the per-project cap for the reservation race.
+    Object.assign(process.env, { STUDIO_DAILY_LIMIT_USD: "3.00", STUDIO_OPENROUTER_FEE_BPS: "0", DATABASE_URL: connection.href, STUDIO_PROVIDER_MODE: "fixture", STUDIO_MEDIA_ROOT: join(root, "media"), STUDIO_EXPORT_ROOT: join(root, "exports"), STUDIO_MOTION_PREVIEW_ROOT: join(root, "previews"), STUDIO_DIAGNOSTIC_ROOT: join(root, "diagnostics"), STUDIO_SECRET_KEY: randomBytes(32).toString("base64"), STUDIO_PROVIDER_ACCOUNTS: "{}", STUDIO_FIXTURE_DELAY_MS: "0", R2_ENDPOINT: "", R2_ACCESS_KEY_ID: "", R2_SECRET_ACCESS_KEY: "", R2_BUCKET_NAME: "", R2_PUBLIC_URL: "" });
     const d = getPrisma(); const user = await d.user.create({ data: { username: "hybrid-test", passwordHash: await hashPassword("hybrid-fixture-123"), studio: { create: {} } }, include: { studio: true } }); assert.ok(user.studio); const studio = user.studio.id;
     await editProviderKeys(studio, { cartesia: "fixture-only", openrouter: "fixture-only" }); await changeShortSetup(studio, { accion: "completar_simulacion" }, new AbortController().signal);
     async function serveBrowserFixture() {
@@ -108,29 +109,38 @@ test("flujo híbrido único, reservas concurrentes, recuperación sin reenvío, 
     await executeJob(claim, settings, new AbortController().signal);
     const job = await d.job.findUniqueOrThrow({ where: { id: claim.id } }); assert.equal(job.state, "succeeded", `${job.errorCode}: ${job.message}`);
     const project = await d.project.findFirstOrThrow({ where: { studioId: studio, publicId: pid } });
-    const operations = await d.jobOperation.findMany({ where: { job: { projectId: project.id }, step: "assets", provider: "openrouter" } }); assert.equal(operations.length, 2);
-    assert.ok(operations.every((operation) => operation.state === "completed" && operation.simulated)); assert.equal((await hybridSpending(project.id)).comprometido_usd, 0.32);
+    const operations = await d.jobOperation.findMany({ where: { job: { projectId: project.id }, step: "assets", provider: "openrouter", key: { startsWith: "hybrid:" } } }); assert.equal(operations.length, 2);
+    assert.ok(operations.every((operation) => operation.state === "completed" && operation.simulated)); const frames = await d.jobOperation.findMany({ where: { job: { projectId: project.id }, key: { startsWith: "reference-frame:" } } });
+    assert.equal(frames.length, 6);
+    const narration = await d.jobOperation.findMany({ where: { job: { projectId: project.id }, provider: "openrouter", step: "voz" } });
+    const speechCost = narration.reduce((sum, row) => sum + Number(row.amountUsd), 0);
+    const total = (await hybridSpending(project.id)).comprometido_usd;
+    assert.ok(Math.abs(total - (.32 + .018 * frames.length + speechCost)) < .000001, `total=${total}, voz=${speechCost}`);
     const detail = await getProject(studio, pid); assert.ok(detail.video.vista); const assets = detail.pasos.find((step) => step.id === "assets"); assert.ok(assets);
-    const decisions = asJsonObject(assets.salidas).decisiones; assert.ok(Array.isArray(decisions)); assert.equal(decisions.filter((entry) => asJsonObject(entry).modo === "clip").length, 2);
+    const decisions = asJsonObject(assets.salidas).decisiones; assert.ok(Array.isArray(decisions)); assert.equal(decisions.filter((entry) => asJsonObject(entry).modo === "clip_simulado").length, 2);
     const output = resolve("exports/hybrid-mvp"); await mkdir(output, { recursive: true });
     for (const count of [0, 1]) {
       const probeJob = await enqueueJob(studio, createJobInput.parse({ proyecto: pid, opciones: { selected: ["assets"], mode: "todo" } }));
       const probeClaim = await claimJob(settings.leaseMs); assert.ok(probeClaim); assert.equal(probeClaim.id, probeJob.trabajo_id);
       const probe = await loadGeneration(probeClaim);
-      const script = probe.project.steps.find((step) => step.key === "guion"); assert.ok(script);
-      script.outputs = { ...asJsonObject(script.outputs), direccion_hibrida: asJsonObject(fixtureHybridDirection(count)) };
+      const script = probe.project.steps.find(step => step.key === "guion");
+      assert.ok(script);
+      const saved = asJsonObject(script.outputs);
+      const direction = hybridDirection.parse(saved.direccion_hibrida);
+      direction.escenas.forEach((scene, index) => { scene.clip = index < count; });
+      script.outputs = asJsonObject({ ...saved, direccion_hibrida: direction });
       const result = await makeMotionAssets({ ...probe, claim: probeClaim, payload: jobPayload.parse(probe.job.payload), signal: new AbortController().signal, update: async () => {} });
       const choices = result.outputs.decisiones; assert.ok(Array.isArray(choices));
-      assert.equal(choices.filter((entry) => asJsonObject(entry).modo === "clip").length, count);
+      assert.equal(choices.filter((entry) => asJsonObject(entry).modo === "clip_simulado").length, count);
       await closeJob(probeClaim);
     }
-    assert.equal(await d.jobOperation.count({ where: { provider: "openrouter", step: "assets", job: { projectId: project.id } } }), 2, "Reutilizar clips válidos no vuelve a cobrar.");
+    assert.equal(await d.jobOperation.count({ where: { provider: "openrouter", step: "assets", job: { projectId: project.id } } }), operations.length + frames.length, "Reutilizar clips válidos no vuelve a cobrar.");
     const exported = await d.export.findFirstOrThrow({ where: { projectId: project.id } }); await copyFile(join(root, "exports", `${exported.id}.mp4`), join(output, "Hibrido-automatico-fixture-30s.mp4"));
     const testClip = operations[0].receipt; const checksum = asJsonObject(testClip).checksum; assert.equal(typeof checksum, "string");
     const { readBlob } = await import("@/server/storage/media"); const clipBytes = await readBlob(String(checksum));
     const control = await createProject(studio, { nombre: "Reservas híbridas sintéticas", material: "Prueba sin llamadas externas", config: { modo_visual: "hibrido" } });
     const held = await enqueueJob(studio, createJobInput.parse({ proyecto: control.proyecto.id, opciones: { selected: ["ingesta"] } })); const hold = await claimJob(settings.leaseMs); assert.ok(hold); assert.equal(hold.id, held.trabajo_id);
-    const attempts = await Promise.allSettled([reserveCostOperation(hold, "image:synthetic-a", "0.4", true, { provider: "openrouter", model: "fixture", step: "assets", unit: "test", characters: 0 }), reserveCostOperation(hold, "image:synthetic-b", "0.4", true, { provider: "openrouter", model: "fixture", step: "assets", unit: "test", characters: 0 })]);
+    const attempts = await Promise.allSettled([reserveCostOperation(hold, "image:synthetic-a", "0.8", true, { provider: "openrouter", model: "fixture", step: "assets", unit: "test", characters: 0 }), reserveCostOperation(hold, "image:synthetic-b", "0.8", true, { provider: "openrouter", model: "fixture", step: "assets", unit: "test", characters: 0 })]);
     assert.equal(attempts.filter((entry) => entry.status === "fulfilled").length, 1); await closeJob(hold);
     const controlled = await createProject(studio, { nombre: "Recuperar video sintético", material: "Prueba local de un proveedor de video simulado", config: { modo_visual: "hibrido" } });
     const controlledJob = await enqueueJob(studio, createJobInput.parse({ proyecto: controlled.proyecto.id, opciones: { selected: ["ingesta"] } })); const c = await claimJob(settings.leaseMs); assert.ok(c); assert.equal(c.id, controlledJob.trabajo_id);
@@ -147,7 +157,7 @@ test("flujo híbrido único, reservas concurrentes, recuperación sin reenvío, 
     const unknown: ClipTransport = { ...transport, submit: async () => { failedPosts++; throw new Error("synthetic unknown POST outcome"); } };
     assert.ok(!(await hybridClip(context, direction, direction.escenas[1], false, unknown)).file);
     assert.ok(!(await hybridClip(context, direction, direction.escenas[1], false, unknown)).file); assert.equal(failedPosts, 1);
-    await closeJob(c); assert.equal((await d.job.findUniqueOrThrow({ where: { id: c.id } })).state, "succeeded");
+    await closeJob(c); assert.equal((await d.job.findUniqueOrThrow({ where: { id: c.id } })).state, "review", "Un envío sin confirmar requiere conciliación");
     const retries = await createProject(studio, { nombre: "Límite de reintentos sintético", material: "Prueba local sin proveedores reales", config: { modo_visual: "hibrido" } });
     const retryJob = await enqueueJob(studio, createJobInput.parse({ proyecto: retries.proyecto.id, opciones: { selected: ["ingesta"] } })); const retryClaim = await claimJob(settings.leaseMs); assert.ok(retryClaim); assert.equal(retryClaim.id, retryJob.trabajo_id);
     const loaded = await loadGeneration(retryClaim); const livePayload = jobPayload.parse(loaded.job.payload); livePayload.providerMode = "live";
@@ -211,7 +221,7 @@ test("flujo híbrido único, reservas concurrentes, recuperación sin reenvío, 
     try {
       await makeReferenceFrame(currentRealContext, storyboardB, storyboardB.escenas[2]);
       const body = asJsonObject(JSON.parse(JSON.stringify(posted))); assert.equal(body.aspect_ratio, "9:16"); assert.equal(body.resolution, "1K");
-      assert.deepEqual(body.provider, { only: ["fixture"] }); assert.ok(JSON.stringify(body.input_references).includes("data:image/webp;base64,"));
+      assert.deepEqual(body.provider, { only: ["fixture"], allow_fallbacks: false }); assert.ok(JSON.stringify(body.input_references).includes("data:image/webp;base64,"));
       assert.ok(String(body.prompt).includes(storyboardB.referencia!.ficha.paleta[0]));
       assert.equal(postMock.mock.calls.length, 1);
     } finally { getMock.mock.restore(); postMock.mock.restore(); }
@@ -232,7 +242,7 @@ test("flujo híbrido único, reservas concurrentes, recuperación sin reenvío, 
     const imageEndpoint = { id: "test/model", endpoints: [{ provider_tag: "fixture", supported_parameters: { input_references: { min: 0, max: 1 }, resolution: { values: ["1K"] }, aspect_ratio: { values: ["9:16"] } }, pricing: [{ billable: "output_image", cost_usd: 0.018, unit: "image" }, { billable: "input_image", cost_usd: 0.008, unit: "image" }] }] };
     assert.equal(quoteReferenceImage(imageEndpoint, "test/model").quote?.totalUsd, "0.02600000");
     assert.ok(!quoteReferenceImage({ ...imageEndpoint, endpoints: [] }, "test/model").quote);
-    assert.ok(!quoteReferenceImage({ ...imageEndpoint, endpoints: [{ ...imageEndpoint.endpoints[0], pricing: [] }] }, "test/model").quote);
+    assert.equal(quoteReferenceImage({ ...imageEndpoint, endpoints: [{ ...imageEndpoint.endpoints[0], pricing: [] }] }, "test/model").quote?.totalUsd, null);
     const referenceShort = await createShort(studio, { idea: "Un objeto rojo cambia de lugar mientras una notificación registra la venta.", duracion: 30, estilo: "editorial", movimiento: "hibrido", modelo: "gpt-6-luna", esfuerzo: "medium", referencia: upload(fixtureA) });
     await editStep(studio, referenceShort.proyecto.id, "render", { params: { ancho: 540, alto: 960, fps: 12 } });
     const completeReferenceJob = await enqueueJob(studio, createJobInput.parse({ proyecto: referenceShort.proyecto.id, opciones: { selected: ["render"] } }));
@@ -245,7 +255,7 @@ test("flujo híbrido único, reservas concurrentes, recuperación sin reenvío, 
     await copyFile(join(root, "exports", `${completedExport.id}.mp4`), join(referenceOutput, "Referencia-fixture-30s.mp4"));
     const referenceProbe = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-show_format", "-of", "json", join(referenceOutput, "Referencia-fixture-30s.mp4")], { encoding: "utf8", windowsHide: true }));
     assert.equal(Number(referenceProbe.format.duration), 30, "Las placas a 30 fps y clips a 24 fps conservan la duración del montaje a 12 fps.");
-    await writeFile(join(output, "qa.json"), JSON.stringify({ seconds: 30, dimensions: [540, 960], fixtureOpenRouterOperations: operations.length, simulatedUsd: 0.32, realRequests: 0, concurrentReservationsAccepted: 1, resumedWithoutResubmit: true, unknownOutcomeResubmitted: false }, null, 2));
+    await writeFile(join(output, "qa.json"), JSON.stringify({ seconds: 30, dimensions: [540, 960], fixtureOpenRouterOperations: operations.length + frames.length + narration.length, simulatedUsd: total, realRequests: 0, concurrentReservationsAccepted: 1, resumedWithoutResubmit: true, unknownOutcomeResubmitted: false }, null, 2));
     if (process.env.STUDIO_HYBRID_QA === "1") await serveBrowserFixture();
   } finally {
     for (const child of [server, worker]) if (child?.pid) { if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }); else child.kill(); }

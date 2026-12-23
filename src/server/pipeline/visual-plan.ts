@@ -193,11 +193,11 @@ export async function composeScenes(project: ProjectDetails): Promise<Compositio
     const unit = unitFor(unitOptions, scene.id);
     const marks = audio.palabras.filter((word) => word.s >= scene.t_in && word.s < scene.t_out);
     const captions: Composition["subtitulos"] = [];
-    if (graphics.subtitulos && (!scene.animacion || !("subtitulos" in scene.animacion) || scene.animacion.subtitulos)) {
+    if (graphics.subtitulos && (asJsonObject(project.config).guion_verificable || !scene.animacion || !("subtitulos" in scene.animacion) || scene.animacion.subtitulos)) {
       const groupSize = asJsonObject(project.config).historias_animadas === true ? 3 : 5;
       for (let i = 0; i < marks.length; i += groupSize) {
         const group = marks.slice(i, i + groupSize);
-        const end = Math.min(scene.t_out, Math.max(group.at(-1)?.e ?? group[0].e, group[0].s + 0.12));
+        const end = Math.min(scene.t_out, marks[i + groupSize]?.s ?? scene.t_out, Math.max(group.at(-1)?.e ?? group[0].e, group[0].s + 0.12));
         const text = group.map((word) => word.w).join(" ").slice(0, 200);
         if (end > group[0].s && text) captions.push({ t_in: group[0].s, t_out: end, texto: text });
       }
