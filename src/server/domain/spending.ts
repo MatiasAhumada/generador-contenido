@@ -19,3 +19,10 @@ export function requirePrice(price: string | null | undefined) {
   if (!parsed.success) throw new StageFailure("PRICE_UNKNOWN", "Falta una tarifa verificable para la unidad solicitada.");
   return parsed.data;
 }
+
+export function localOperatingEstimate(mode: "local" | "premium") {
+  if (mode !== "local") return null;
+  const estimate = usdInput.optional().parse(process.env.STUDIO_LOCAL_OPERATING_USD);
+  if (!estimate) return null;
+  return decimalUsd(usdMicros(estimate));
+}

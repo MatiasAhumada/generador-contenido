@@ -21,7 +21,7 @@ test("presupuesto acumulado acepta exactamente USD 1.50 y rechaza exceso",()=>{
 import { assertProjectBudget, projectBudgetView } from "../../src/server/repository/project-budget";
 test("operación incierta, evento duplicado y fotograma histórico se contabilizan una vez",async()=>{
  const rows=[{jobId:"job",state:"completed",key:"voice",amountUsd:{toFixed:()=>"0.70"}}];
- const database={ $queryRaw:async()=>[], jobOperation:{aggregate:async()=>({_sum:{amountUsd:null}}),findMany:async()=>rows}, costEvent:{aggregate:async()=>({_sum:{amountUsd:null}}),findMany:async()=>[{operationKey:"job:voice",amountUsd:{toFixed:()=>"0.70"}}]}, legacyJournal:{findMany:async()=>[]},project:{findMany:async()=>[],findUniqueOrThrow:async()=>({config:{fotograma_editorial:{id:"frame",estado:"incierto",simulado:false,estimado:"0.10"},editorial_historial:[{id:"frame",estado:"incierto",simulado:false,estimado:"0.10"}]}})}};
+ const database={ $queryRaw:async()=>[], jobOperation:{aggregate:async()=>({_sum:{amountUsd:null}}),findMany:async()=>rows}, costEvent:{aggregate:async()=>({_sum:{amountUsd:null}}),findMany:async()=>[{operationKey:"job:voice",amountUsd:{toFixed:()=>"0.70"}}]}, legacyJournal:{findMany:async()=>[]},project:{findMany:async()=>[],findUniqueOrThrow:async()=>({steps:[],config:{fotograma_editorial:{id:"frame",estado:"incierto",simulado:false,estimado:"0.10"},editorial_historial:[{id:"frame",estado:"incierto",simulado:false,estimado:"0.10"}]}})}};
  const db=database as unknown as Parameters<typeof assertProjectBudget>[0];
  const view=await projectBudgetView(db,"project",false);
  assert.equal(view.committed,"0.80000000");

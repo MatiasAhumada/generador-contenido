@@ -1,7 +1,8 @@
+import { spendingMode, spendingSignature } from "@/server/domain/production-spending";
 import { DEFAULT_SHORT_BUDGET_USD, projectBudgetPolicy } from "@/server/config/project-budget-grants";
 import type { Prisma } from "@/generated/prisma/client";
 import { decimalUsd, usdInput, usdMicros } from "@/server/domain/money";
-import { spendingPolicy, withFee } from "@/server/domain/spending";
+import { localOperatingEstimate, spendingPolicy, withFee } from "@/server/domain/spending";
 import { asJsonObject } from "@/server/domain/json";
 import { StageFailure } from "@/server/errors/job-errors";
 
@@ -60,7 +61,8 @@ function remaining(limit: string, used: bigint) {
 export async function projectBudgetView(db: Database, projectId: string, simulated: boolean) {
   const { studioId } = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { studioId: true } });
   await lockSpending(db, studioId);
-  const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { id: true, studioId: true, publicId: true, config: true, budgetUsd: true } });
+  const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { id: true, studioId: true, publicId: true, config: true, budgetUsd: true,
+    steps: { where: { key: "voz" }, select: { key: true, params: true } } } });
   const policy = projectBudgetPolicy(project);
   const custom = project.budgetUsd?.toFixed(8);
   const limit = custom && usdMicros(custom) > 0n && usdMicros(custom) < usdMicros(policy.limit) ? custom : policy.limit;
@@ -68,6 +70,8 @@ export async function projectBudgetView(db: Database, projectId: string, simulat
     select: { jobId: true, key: true, state: true, amountUsd: true, estimatedUsd: true, actualUsd: true, feeBps: true, step: true, provider: true } });
   const keys = new Set<string>();
   let committed = 0n, reserved = 0n, estimated = 0n, actual = 0n, voice = 0n, retries = 0n, fees = 0n;
+  let premiumVisual = 0n;
+  let openRouterVoice = 0n;
   let pending = false;
   for (const op of operations) {
     keys.add(`${op.jobId}:${op.key}`);
@@ -77,6 +81,8 @@ export async function projectBudgetView(db: Database, projectId: string, simulat
     if (op.state !== "completed") { pending = true; reserved += amount; }
     else if (op.provider === "openrouter") actual += usdMicros(op.actualUsd?.toFixed(8) ?? "0");
     if (op.step === "voz") voice += amount;
+    if (op.provider === "openrouter" && op.step === "voz") openRouterVoice += amount;
+    if (op.provider === "openrouter" && op.step === "assets") premiumVisual += amount;
     if (op.key.endsWith(":retry")) retries += amount;
     if (op.feeBps) fees += amount - amount * 10000n / BigInt(10000 + op.feeBps);
   }
@@ -92,6 +98,7 @@ export async function projectBudgetView(db: Database, projectId: string, simulat
   }
   for (const frame of frames(project.config, simulated)) {
     committed += frame.amount;
+    premiumVisual += frame.amount;
     fees += frame.amount - frame.amount * 10000n / BigInt(10000 + frame.fee);
     estimated += frame.estimate;
     if (frame.pending) { pending = true; reserved += frame.amount; }
@@ -99,7 +106,10 @@ export async function projectBudgetView(db: Database, projectId: string, simulat
   }
   const dailyLimit = spendingPolicy().daily;
   const daily = await dailyBalance(db, studioId, simulated);
-  return { limit, committed: decimalUsd(committed), available: remaining(limit, committed),
+  const mode = spendingMode(project.config);
+  return { mode, revision: spendingSignature(project), openRouterVoice: decimalUsd(openRouterVoice),
+    premiumVisual: decimalUsd(premiumVisual), codex: "quota", localOperatingUsd: localOperatingEstimate(mode),
+    limit, committed: decimalUsd(committed), available: remaining(limit, committed),
     dailyLimit, dailyAvailable: remaining(dailyLimit, daily), dailyCommitted: decimalUsd(daily),
     pending, reserved: decimalUsd(reserved), estimated: decimalUsd(estimated), actual: decimalUsd(actual),
     voice: decimalUsd(voice), retries: decimalUsd(retries), fees: decimalUsd(fees),

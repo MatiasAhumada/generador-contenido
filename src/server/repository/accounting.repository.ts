@@ -1,3 +1,4 @@
+import { assertPurchase } from "@/server/domain/production-spending";
 import { spendingPolicy, withFee, requirePrice } from "@/server/domain/spending";
 import { assertProjectBudget, lockSpending } from "./project-budget";
 import { z } from "zod";
@@ -89,13 +90,17 @@ export async function reserveCostOperation(claim: JobClaim, key: string, price: 
     if (existing && existing.state !== "rejected") throw new StageFailure("PROVIDER_UNCERTAIN", "Hay una compra pendiente de revisión.");
     const feeBps = metadata.provider === "openrouter" ? spendingPolicy().feeBps : 0;
     const amount = await assertProjectBudget(database, job.projectId, requirePrice(price), simulated, feeBps);
+    const project = await database.project.findUniqueOrThrow({
+      where: { id: job.projectId },
+      select: { config: true, steps: { where: { key: "voz" }, select: { key: true, params: true } } },
+    });
+    assertPurchase(project, asJsonObject(job.payload).spendingSignature, metadata.step);
     if (!simulated && metadata.provider === "openrouter" && metadata.step === "voz") {
       const current = requirePrice(await speechRate(database, job.studioId, metadata.model));
       if (voiceCost(current, metadata.characters) !== withFee(requirePrice(price), 0))
         throw new StageFailure("QUOTE_CHANGED", "Cambió la tarifa de voz. Volvé a cotizar.");
     }
     if (metadata.provider === "openrouter") {
-      const project = await database.project.findUniqueOrThrow({ where: { id: job.projectId }, select: { config: true } });
       if (key.startsWith("hybrid:") || asJsonObject(project.config).modo_visual === "hibrido" || asJsonObject(project.config).hibrido_iniciado) await assertHybridBudget(database, job.projectId, amount, key.endsWith(":retry"), key.startsWith("hybrid:"), simulated);
     }
     if (existing?.state === "rejected") {
@@ -180,6 +185,7 @@ export async function jobReceipt(jobId: string, key: string) {
 export async function rejectOperation(claim: JobClaim, key: string): Promise<void> {
   await getPrisma().$transaction(async (database) => {
     const job = await requireLease(database, claim, true);
+    await lockSpending(database, job.studioId);
     await database.jobOperation.updateMany({
       where: { jobId: job.id, key, attempt: job.attempt, state: "inFlight" },
       data: { state: "rejected", resolvedAt: new Date() },

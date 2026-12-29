@@ -1,3 +1,5 @@
+import { authorizeVisualPurchase } from "./visual-purchase";
+import { spendingSignature } from "@/server/domain/production-spending";
 import { spendingPolicy } from "@/server/domain/spending";
 import { getPrisma } from "@/lib/prisma";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
@@ -31,7 +33,7 @@ import { providerMode } from "@/server/config/worker";
 export const editorialFrame = z.object({ feeBps: z.number().optional(), id: z.string(), estado: z.enum(["enviando", "revision", "aprobado", "fallido", "incierto"]), path: z.string().optional(), checksum: z.string().optional(), modelo: z.string(), estimado: z.string(), real: z.string().nullable(), simulado: z.boolean(), etapa: z.string().optional(), diagnostico: z.string().optional(), raw: z.string().optional(), inicio: z.number().optional() });
 function recoveryPath(studio:string,pid:string,id:string) {return resolve(".local/editorial-recovery",createHash("sha256").update(`${studio}:${pid}:${id}`).digest("hex")+".json");}
 const recoveredSchema=z.object({raw:z.string().regex(/^[a-f0-9]{64}$/),real:z.string().nullable()});
-const proposalSchema=z.object({token:z.string(),previous:z.string().nullable(),model:z.string(),provider:z.string(),amount:z.string(),expires:z.number(),committed:z.string(),remaining:z.string()});
+const proposalSchema=z.object({signature:z.string(),token:z.string(),previous:z.string().nullable(),model:z.string(),provider:z.string(),amount:z.string(),expires:z.number(),committed:z.string(),remaining:z.string()});
 async function editorialBudget(...args: Parameters<typeof assertProjectBudget>) {try {await assertProjectBudget(...args);}catch(error){if(error instanceof StageFailure)throw new ApiError(409,error.code,error.message);throw error;}}
 export function editorialQuoteAllowed(value: string | null | undefined) { return value != null && Number.isFinite(Number(value)) && Number(value) >= 0; }
 async function projectFor(studio: string, pid: string) { const p = await findProject(studio, pid) ?? notFound(); if (asJsonObject(p.config).comic_editorial !== true) throw new ApiError(409, "EDITORIAL_MODE", "Esta tarjeta conserva su modo visual anterior."); return p; }
@@ -59,6 +61,7 @@ export async function actEditorialFrame(studio: string, pid: string, action: "ge
     return viewEditorialFrame(studio,pid);
   }
   if(action==="animar") {
+      authorizeVisualPurchase(p, spendingSignature(p));
       const individual=await editorialPlan({project:p});
       await writeStudio(studio,async db=>{await lockSpending(db,studio);const current=await findProject(studio,pid,db)??notFound();await assertProjectIdle(db,current.id);const assets=current.steps.find(s=>s.key==="assets")??notFound();const params=snapshot({...asJsonObject(assets.params),editorial_scene_frames_hash:individual.frameHash,editorial_timeline:individual.signature});await saveStepFields(db,assets.id,{params:params.json,paramsExact:params.exact});});
       const {planJob,enqueueJob}=await import("./job.service");
@@ -74,22 +77,30 @@ export async function actEditorialFrame(studio: string, pid: string, action: "ge
     await writeStudio(studio,async db=>{await lockSpending(db,studio); const current = await findProject(studio, pid, db) ?? notFound(); await assertProjectIdle(db, current.id); const f = editorialFrame.parse(asJsonObject(current.config).fotograma_editorial); if (f.id !== expected || f.estado === "enviando") throw new ApiError(409, "FRAME_CHANGED", "El fotograma cambió. Actualizá la tarjeta."); await saveProjectFields(db, current.id, { config: { ...asJsonObject(current.config), fotograma_editorial: { ...f, estado: "aprobado" } } }); });
     return viewEditorialFrame(studio, pid);
   }
+  const signature = spendingSignature(p);
+  authorizeVisualPurchase(p, signature);
   const options = imageOptions(asJsonObject(p.steps.find(s => s.key === "assets")?.params)); const simulated = providerMode() === "fixture";
   if(action==="generar") {
     assertFrameReplaceable(prior);
     const check=simulated?{quote:{totalUsd:"0.018",provider:"fixture"}}:await referenceImageQuote(studio,options.modelo_openrouter,AbortSignal.timeout(15000),0);
     if(!check.quote||!editorialQuoteAllowed(check.quote.totalUsd))throw new ApiError(409,"EDITORIAL_PRICE","No se pudo confirmar una cotización dentro del límite acumulado vigente de esta tarjeta.");
     const amount=check.quote.totalUsd!;
-    await writeStudio(studio,async db=>{await lockSpending(db,studio);const current=await findProject(studio,pid,db)??notFound();await assertProjectIdle(db,current.id);const config=asJsonObject(current.config);const old=editorialFrame.safeParse(config.fotograma_editorial).data;assertFrameReplaceable(old);await editorialBudget(db,current.id,amount,simulated);const total=await projectCommitted(db,current.id,simulated);
-      await saveProjectFields(db,current.id,{config:{...config,editorial_propuesta:{token:randomUUID(),previous:old?.id??null,model:options.modelo_openrouter,provider:check.quote!.provider,amount,expires:Date.now()+60000,committed:decimalUsd(total),remaining:(await projectBudgetView(db,current.id,simulated)).available}}});});
+    await writeStudio(studio,async db=>{await lockSpending(db,studio);const current=await findProject(studio,pid,db)??notFound();await assertProjectIdle(db,current.id);const config=asJsonObject(current.config);const old=editorialFrame.safeParse(config.fotograma_editorial).data;assertFrameReplaceable(old);authorizeVisualPurchase(current, signature);await editorialBudget(db,current.id,amount,simulated);const total=await projectCommitted(db,current.id,simulated);
+      await saveProjectFields(db,current.id,{config:{...config,editorial_propuesta:{signature,token:randomUUID(),previous:old?.id??null,model:options.modelo_openrouter,provider:check.quote!.provider,amount,expires:Date.now()+60000,committed:decimalUsd(total),remaining:(await projectBudgetView(db,current.id,simulated)).available}}});});
     return viewEditorialFrame(studio,pid);
   }
-  const proposal=proposalSchema.parse(asJsonObject(p.config).editorial_propuesta);
-  if(proposal.token!==expected||proposal.expires<Date.now()||proposal.model!==options.modelo_openrouter)throw new ApiError(409,"QUOTE_EXPIRED","La cotización cambió o venció. Volvé a cotizar.");
+  const proposal=proposalSchema.safeParse(asJsonObject(p.config).editorial_propuesta).data;
+  if(!proposal || proposal.signature !== signature || proposal.token!==expected||proposal.expires<Date.now()||proposal.model!==options.modelo_openrouter)throw new ApiError(409,"QUOTE_EXPIRED","La cotización cambió o venció. Volvé a cotizar.");
+  if (!simulated) {
+    const current = await referenceImageQuote(studio, options.modelo_openrouter, AbortSignal.timeout(15000), 0);
+    if (!current.quote || current.quote.provider !== proposal.provider || current.quote.totalUsd !== proposal.amount) {
+      throw new ApiError(409, "QUOTE_CHANGED", "Cambió la tarifa de imagen. Volvé a cotizar.");
+    }
+  }
   const frame=editorialFrame.parse({id:randomUUID(),estado:"enviando",modelo:proposal.model,estimado:proposal.amount,real:null,feeBps:spendingPolicy().feeBps,simulado:simulated,inicio:Date.now()});
   await writeStudio(studio,async db=>{await lockSpending(db,studio);const current=await findProject(studio,pid,db)??notFound();await assertProjectIdle(db,current.id);const config=asJsonObject(current.config);const quoted=proposalSchema.safeParse(config.editorial_propuesta).data;const old=editorialFrame.safeParse(config.fotograma_editorial).data;
     if(!quoted||quoted.token!==expected||quoted.expires<Date.now()||quoted.previous!==(old?.id??null))throw new ApiError(409,"QUOTE_CHANGED","Este intento ya se confirmó o cambió; actualizá la tarjeta.");
-    assertFrameReplaceable(old);await editorialBudget(db,current.id,frame.estimado,simulated);
+    assertFrameReplaceable(old);authorizeVisualPurchase(current, signature);await editorialBudget(db,current.id,frame.estimado,simulated);
     await saveProjectFields(db,current.id,{config:{...config,editorial_propuesta:null,editorial_historial:[...(Array.isArray(config.editorial_historial)?config.editorial_historial:[]),...(old?[{...old,...(["enviando","incierto"].includes(old.estado)?{estado:"incierto",diagnostico:"ARCHIVADO_NO_RECUPERABLE"}:{})}]:[])],fotograma_editorial:frame}});
   });
   const idea = asJsonObject(p.config).idea;

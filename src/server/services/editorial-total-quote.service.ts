@@ -1,11 +1,16 @@
+import { spendingMode, narrationCharacters, spendingSignature } from "@/server/domain/production-spending";
+import { resolveAutomaticVoice } from "@/server/domain/automatic-voice-choice";
+import { fixtureVoiceRates } from "@/constants/production-cost.constant";
+import { voiceOptions } from "@/server/pipeline/text";
+import { speechRate } from "@/server/repository/accounting.repository";
 import { spendingPolicy, withFee } from "@/server/domain/spending";
 import { editorialClipResolution } from "@/server/domain/editorial-video";
 import type { ClipResolution } from "@/server/providers/openrouter-video";
 import sharp from "sharp";
 import { asJsonObject } from "@/server/domain/json";
 import { imageOptions } from "@/server/domain/visual";
-import { decimalUsd,usdMicros } from "@/server/domain/money";
-import { findProject } from "@/server/repository/project.repository";
+import { decimalUsd, usdMicros, voiceCost } from "@/server/domain/money";
+import { findProject, type ProjectDetails } from "@/server/repository/project.repository";
 import { writeStudio } from "@/server/repository/studio.repository";
 import { projectBudgetView } from "@/server/repository/project-budget";
 import { hybridOperation } from "@/server/repository/hybrid.repository";
@@ -28,9 +33,52 @@ export function quoteTotals(images:{refs:number;pending:boolean}[],clips:number,
 import type { QuoteTransport } from "@/interfaces/media.interface";
 export type { QuoteTransport };
 const live:QuoteTransport={image:referenceImageQuote,video:currentVideoCapabilities};
+async function localQuote(project: ProjectDetails, simulated: boolean) {
+ const config = asJsonObject(project.config);
+ const script = asJsonObject(project.steps.find(step => step.key === "guion")?.outputs ?? {});
+ const audio = project.steps.find(step => step.key === "voz");
+ const voice = voiceOptions.parse(resolveAutomaticVoice(config.voz_automatica, audio?.params, script, Boolean(audio?.activeNumber)));
+ const model = voice.modelo_openrouter;
+ const characters = narrationCharacters(script.bloques ?? asJsonObject(script.short_plan ?? {}).bloques);
+ const { budget, rate } = await writeStudio(project.studioId, async db => {
+   const budget = await projectBudgetView(db, project.id, simulated);
+   if (!model || voice.proveedor !== "openrouter" || !voice.voz_openrouter) return { budget, rate: null };
+   if (simulated) return { budget, rate: fixtureVoiceRates.get(model) ?? null };
+   return { budget, rate: await speechRate(db, project.studioId, model) };
+ });
+ const blockers: string[] = [];
+ if (!characters) blockers.push("Falta la narración para calcular los caracteres.");
+ if (!rate) blockers.push("Falta una voz de OpenRouter con tarifa verificable.");
+ if (budget.pending) blockers.push("Hay una compra pendiente de conciliación.");
+ if (budget.rehearsal || budget.revision !== spendingSignature(project)) blockers.push("El proyecto no autoriza esta compra.");
+ let voiceUsd: string | null = null;
+ let totalUsd: string | null = null;
+ let feesUsd: string | null = null;
+ if (characters && rate) {
+   voiceUsd = voiceCost(rate, characters);
+   totalUsd = withFee(voiceUsd, spendingPolicy().feeBps);
+   feesUsd = decimalUsd(usdMicros(totalUsd) - usdMicros(voiceUsd));
+   if (usdMicros(totalUsd) > usdMicros(budget.available)) blockers.push("La voz supera el saldo del proyecto.");
+   if (usdMicros(totalUsd) > usdMicros(budget.dailyAvailable)) blockers.push("La voz supera el saldo diario del estudio.");
+ }
+ const resolution = editorialClipResolution(project);
+ const zero = decimalUsd(0n);
+ return {
+   mode: budget.mode, simulated, checkedAt: new Date().toISOString(), budget,
+   resolution, activeResolution: resolution, revision: budget.revision,
+   voiceModel: model, voiceId: voice.voz_openrouter, characters, rate, voiceUsd, feesUsd, totalUsd,
+   images: [], pendingClips: 0, imagesUsd: zero, clipsUsd: zero, premiumVisualUsd: zero,
+   imageWithoutRef: null, imageWithRef: null, imageProvider: null,
+   blockers, fits: !blockers.length, canProceed: !blockers.length,
+   notice: "Solo voz de OpenRouter para una síntesis completa. La cuota Codex y la operación local se contabilizan aparte.",
+ };
+}
+
 // GET-only catalogs and private reads: no generation, reservation, job, or project mutation.
 export async function editorialTotalQuote(studio:string,pid:string,transport:QuoteTransport=live,resolutionOverride?:ClipResolution){
- const project=await findProject(studio,pid)??notFound();const timeline=await editorialTimeline(project);const simulated=providerMode()==="fixture";const config=asJsonObject(project.config);const registry=asJsonObject(config.editorial_scene_frames??{});
+ const project=await findProject(studio,pid)??notFound();const simulated=providerMode()==="fixture";
+ if (spendingMode(project.config) === "local") return localQuote(project, simulated);
+ const timeline=await editorialTimeline(project);const config=asJsonObject(project.config);const registry=asJsonObject(config.editorial_scene_frames??{});
  const resolution=resolutionOverride??editorialClipResolution(project);
  const renderProject={...project,steps:project.steps.map(s=>s.key==="assets"?{...s,params:{...asJsonObject(s.params),editorial_clip_resolution:resolution}}:s)};
  const options=imageOptions(asJsonObject(project.steps.find(s=>s.key==="assets")?.params??{}));const blockers:string[]=[];
@@ -53,5 +101,7 @@ export async function editorialTotalQuote(studio:string,pid:string,transport:Quo
  if(budget.pending)blockers.push("Hay una compra pendiente de conciliación.");
  if(totals.totalUsd && usdMicros(totals.totalUsd)>usdMicros(budget.dailyAvailable))blockers.push("El total supera el saldo diario del estudio (UTC).");
  if(totals.totalUsd&&!totals.fits)blockers.push("El total pendiente supera el saldo autorizado. No se recorta el guion ni se cambia el estilo.");
- return {resolution,activeResolution:editorialClipResolution(project),revision:"editorial-budget-grant-v1",checkedAt:new Date().toISOString(),simulated,budget,timeline:timeline.signature,imageModel:options.modelo_openrouter,videoModel:video.quote?.model??null,imageWithoutRef:zero.quote?.totalUsd??null,imageWithRef:one.quote?.totalUsd??null,clipUnit:video.quote?.totalUsd??null,images,pendingClips,...totals,canProceed:blockers.length===0&&totals.fits,blockers,notice:"Consulta sin cobro. No incluye reintentos futuros. Generar vuelve a validar tarifa y saldo. Conservar Guion y Voz; generar bases en el orden mostrado."};
+ if (budget.rehearsal || budget.revision !== spendingSignature(project)) blockers.push("El proyecto no autoriza esta compra.");
+ const voiceUsd = decimalUsd(0n);
+ return {mode: budget.mode, voiceUsd, premiumVisualUsd: totals.totalUsd, imageProvider: zero.quote?.provider ?? one.quote?.provider ?? null, resolution,activeResolution:editorialClipResolution(project),revision:"editorial-budget-grant-v1",checkedAt:new Date().toISOString(),simulated,budget,timeline:timeline.signature,imageModel:options.modelo_openrouter,videoModel:video.quote?.model??null,imageWithoutRef:zero.quote?.totalUsd??null,imageWithRef:one.quote?.totalUsd??null,clipUnit:video.quote?.totalUsd??null,images,pendingClips,...totals,canProceed:blockers.length===0&&totals.fits,blockers,notice:"Consulta sin cobro. No incluye reintentos futuros. Generar vuelve a validar tarifa y saldo. Conservar Guion y Voz; generar bases en el orden mostrado."};
 }

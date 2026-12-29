@@ -1,3 +1,5 @@
+import { narrationCharacters, spendingSignature, spendingMode } from "@/server/domain/production-spending";
+import { fixtureVoiceRates } from "@/constants/production-cost.constant";
 import { resolveAutomaticVoice } from "@/server/domain/automatic-voice-choice";
 import { reusableShortStages } from "@/server/pipeline/short-reuse";
 import { automaticShort } from "@/server/pipeline/automatic-short";
@@ -178,7 +180,11 @@ async function planDetails(database: Database, studioId: string, project: Projec
     if (!preset) notFound();
     presetVoice = voiceFromPreset(asJsonObject(preset.data));
   }
-  const savedAutomaticVoice = automaticShort(project.config) ? asJsonObject(asJsonObject(project.config).voz_automatica) : {};
+  const modality = spendingMode(project.config);
+  let savedAutomaticVoice: JsonObject = {};
+  if (automaticShort(project.config) || modality === "local") {
+    savedAutomaticVoice = asJsonObject(asJsonObject(project.config).voz_automatica ?? {});
+  }
   const voiceInput = { idioma: brief.idioma_salida, ...resolveAutomaticVoice(savedAutomaticVoice, voiceParams, project.steps.find(s=>s.key==="guion")?.outputs, Boolean(project.steps.find(s=>s.key==="voz")?.activeNumber)), ...presetVoice, ...command.opciones.preview?.params };
   const effectiveVoice = voiceOptions.parse(command.tipo === "cast-frame" ? {} : voiceInput);
   if (command.opciones.preview?.voz_id) effectiveVoice.voz_id = command.opciones.preview.voz_id;
@@ -210,21 +216,19 @@ async function planDetails(database: Database, studioId: string, project: Projec
     if (command.opciones.note) estimatedCharacters = Math.min(4500, estimatedCharacters * 2);
   } else if (usesVoice) {
     const script = project.steps.find((step) => step.key === "guion");
-    const existing = z.array(z.object({ texto: z.string() })).safeParse(asJsonObject(script?.outputs ?? {}).bloques);
-    if (existing.success && !plan.steps.includes("guion")) {
-      estimatedCharacters = existing.data.reduce((total, block) => total + Array.from(block.texto).length + 1, 0);
-    }
+    const characters = narrationCharacters(asJsonObject(script?.outputs ?? {}).bloques);
+    if (characters && !plan.steps.includes("guion")) estimatedCharacters = characters;
   }
   let rate: string | null = null;
   if (usesVoice) {
-    rate = effectiveVoice.proveedor !== "openrouter" ? voiceRate() : mode === "fixture"
-      ? (effectiveVoice.modelo_openrouter === "elevenlabs/eleven-v4" ? "0.00008" : "0.00004")
-      : effectiveVoice.modelo_openrouter ? await speechRate(database, studioId, effectiveVoice.modelo_openrouter) : null;
+    if (effectiveVoice.proveedor !== "openrouter") rate = voiceRate();
+    else if (mode === "fixture") rate = fixtureVoiceRates.get(effectiveVoice.modelo_openrouter ?? "") ?? null;
+    else if (effectiveVoice.modelo_openrouter) rate = await speechRate(database, studioId, effectiveVoice.modelo_openrouter);
   }
   let estimatedUsd: string | null = null;
   if (usesVoice && rate) estimatedUsd = voiceCost(rate, estimatedCharacters);
   if (!usesVoice) estimatedUsd = "0";
-  const usesImage = command.tipo === "cast-frame" || !layered && (command.tipo === "moodboard" || (plan.steps.includes("assets") && ["step", "pipeline"].includes(command.tipo)));
+  const usesImage = modality !== "local" && (command.tipo === "cast-frame" || !layered && (command.tipo === "moodboard" || (plan.steps.includes("assets") && ["step", "pipeline"].includes(command.tipo))));
   const usesRender = plan.steps.includes("render");
   let imageRate: string | undefined;
   let imageEstimate: string | null = "0";
@@ -263,6 +267,7 @@ async function planDetails(database: Database, studioId: string, project: Projec
     pasos: plan.steps, tareas: plan.steps.map((step, index) => ({ id: step, nombre: labels[step], segundos: stageMs[index] / 1000 })),
     segundos: stageMs.reduce((total, time) => total + time, 0) / 1000,
     caracteres_voz: reportedCharacters, impedimentos,
+    modalidad: modality, voz_usd: estimatedUsd, imagenes_usd: imageEstimate,
   };
   if(asJsonObject(project.config).editorial_fotograma_v1===true&&command.opciones.selected?.length&&command.opciones.selected.every(step=>["assets","callouts","render"].includes(step))&&plan.steps.some(step=>!["assets","callouts","render"].includes(step)))throw new ApiError(409,"EDITORIAL_AUDIO_REQUIRED","La voz o el guion no están vigentes. Revisalos antes de animar; no se programa otra síntesis.");
   return { ...plan, payload, summary, usesVoice, usesCodex, usesImage, usesRender, imageEstimate, rate, estimatedUsd, mode };
@@ -302,7 +307,9 @@ export async function enqueueJob(studioId: string, command: Command, dedupeKey?:
     }
     if (plan.changed.size) await touchProject(database, project.id);
     const job = await insertJob(database, {
-      studioId, projectId: project.id, projectKey: project.publicId, kind: command.tipo, payload: plan.payload,
+      studioId, projectId: project.id, projectKey: project.publicId, kind: command.tipo, payload: { ...plan.payload, spendingSignature: spendingSignature({
+        config: project.config, steps: [{ key: "voz", params: snapshot(plan.signed.get("voz")?.params ?? {}).json }],
+      }) },
       steps: plan.steps, message: SIGNAL_FOR_MESSAGES.queued, estimatedMs: Math.round(plan.summary.segundos * 1000),
       usesCodex: plan.usesCodex, usesVoice: plan.usesVoice, usesImage: plan.usesImage, usesRender: plan.usesRender, dedupeKey, inputHash: input,
     });

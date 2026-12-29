@@ -1,4 +1,9 @@
 import "dotenv/config";
+import { editorialTotalQuote } from "@/server/services/editorial-total-quote.service";
+import { spendingSignature, assertPurchase } from "@/server/domain/production-spending";
+import { defaultVoice } from "@/schemas/speech.schema";
+import { voiceCost } from "@/server/domain/money";
+import { fixtureVoiceRates } from "@/constants/production-cost.constant";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
@@ -12,6 +17,27 @@ import { assertReviewedOperations, finishCostOperation, finishOperation, reserve
 import { createProject } from "@/server/services/project.service";
 import { enqueueJob } from "@/server/services/job.service";
 import { projectCosts } from "@/server/services/accounting.service";
+
+test("100 narraciones de 1200 caracteres con 20 % de repeticiones", () => {
+  const characters = 100 * 1200 * 120 / 100;
+  for (const [model, expected] of [["elevenlabs/eleven-v4-turbo", "5.76000000"], ["elevenlabs/eleven-v4", "11.52000000"]]) {
+    const rate = fixtureVoiceRates.get(model);
+    assert.ok(rate);
+    assert.equal(voiceCost(rate, characters), expected);
+  }
+});
+
+test("los cambios de estilo, modalidad y voz invalidan la autorización", () => {
+  const config = { shorts: { modalidad: "local", style: "cartoon" } };
+  const steps = [{ key: "voz", params: defaultVoice }];
+  const signature = spendingSignature({ config, steps });
+  assertPurchase({ config, steps }, signature, "voz");
+  for (const changed of [
+    { config: { shorts: { modalidad: "premium" } }, steps },
+    { config: { shorts: { modalidad: "local", style: "minimal" } }, steps },
+    { config, steps: [{ key: "voz", params: { ...defaultVoice, voz_openrouter: "george" } }] },
+  ]) assert.throws(() => assertPurchase(changed, signature, "voz"), { code: "QUOTE_CHANGED" });
+});
 
 test("separa simulación, reserva por estudio y concilia una respuesta perdida una sola vez", { timeout: 90_000 }, async () => {
   const original = { database: process.env.DATABASE_URL, provider: process.env.STUDIO_PROVIDER_MODE };
@@ -102,6 +128,8 @@ test("separa simulación, reserva por estudio y concilia una respuesta perdida u
     assert.equal((await resolveOperation(studioId, claim.id, "lost", user.id, evidence)).repetida, true);
     const { projectBudgetView } = await import("@/server/repository/project-budget");
     const balance = await database.$transaction(db => projectBudgetView(db, project.id, false));
+    assert.equal(balance.premiumVisual, "0.74100000");
+    assert.equal(balance.openRouterVoice, "0.00000000");
     assert.equal(balance.actual, "0.74100000");
     assert.equal(balance.estimated, "0.85550000");
     assert.equal(balance.reserved, "0.00000000");
@@ -109,6 +137,52 @@ test("separa simulación, reserva por estudio y concilia una respuesta perdida u
     const { globalCosts } = await import("@/server/services/accounting.service");
     const batch = await globalCosts(studioId, 0, [project.publicId, other.proyecto.id]);
     assert.equal(batch.usd, 0.7785);
+    const local = await database.project.findFirstOrThrow({ where: { studioId, publicId: other.proyecto.id } });
+    await database.project.update({ where: { id: local.id }, data: {
+      config: { shorts: { modalidad: "local", style: "cartoon" }, voz_automatica: defaultVoice },
+    } });
+    await database.stepState.updateMany({ where: { projectId: local.id, key: "guion" },
+      data: { outputs: { bloques: [{ texto: "🎙".repeat(1200) }] } } });
+    await database.stepState.updateMany({ where: { projectId: local.id, key: "voz" }, data: { params: defaultVoice } });
+    const unexpected = async (): Promise<never> => assert.fail("Se consultó un proveedor visual en local");
+    const quote = () => editorialTotalQuote(studioId, local.publicId, { image: unexpected, video: unexpected });
+    const estimate = await quote();
+    assert.equal(estimate.canProceed, true);
+    assert.equal(estimate.voiceUsd, "0.04800000");
+    assert.equal(estimate.totalUsd, estimate.voiceUsd);
+    assert.equal(estimate.imagesUsd, "0.00000000");
+    assert.equal(estimate.clipsUsd, "0.00000000");
+    assert.equal(estimate.budget.codex, "quota");
+    assert.equal(estimate.budget.localOperatingUsd, null);
+    await assert.rejects(reserveCostOperation(claim2, "local-image", "0.01", true, meta), { code: "LOCAL_VISUAL_DISABLED" });
+    await assert.rejects(reserveOperation(claim2, "stale", "0.00004", 10, true, defaultVoice.modelo_openrouter, "openrouter"), { code: "QUOTE_CHANGED" });
+    const priorPayload = await database.job.findUniqueOrThrow({ where: { id: claim2.id } });
+    const { asJsonObject } = await import("@/server/domain/json");
+    await database.job.update({ where: { id: claim2.id }, data: {
+      payload: { ...asJsonObject(priorPayload.payload), spendingSignature: estimate.revision },
+    } });
+    const reserveVoice = () => reserveOperation(claim2, "local-voice", "0.00004", 1200, true, defaultVoice.modelo_openrouter, "openrouter");
+    await reserveVoice();
+    const held = await quote();
+    assert.equal(held.budget.reserved, "0.04800000");
+    assert.equal(held.budget.openRouterVoice, "0.04800000");
+    assert.equal(held.budget.premiumVisual, "0.00000000");
+    assert.equal(held.canProceed, false);
+    await rejectOperation(claim2, "local-voice");
+    assert.equal((await quote()).budget.available, estimate.budget.available);
+    await database.project.update({ where: { id: local.id }, data: { budgetUsd: "0.01" } });
+    assert.equal((await quote()).canProceed, false);
+    process.env.STUDIO_PROVIDER_MODE = "live";
+    await assert.rejects(setTariff(studioId, { tts: { modelo: defaultVoice.modelo_openrouter } }));
+    await setTariff(studioId, { tts: { modelo: defaultVoice.modelo_openrouter, usd_por_caracter: null } });
+    const unknown = await quote();
+    assert.equal(unknown.totalUsd, null);
+    assert.equal(unknown.canProceed, false);
+    await setTariff(studioId, { tts: { usd_por_caracter: "0.00008" } });
+    const priced = await quote();
+    assert.equal(priced.voiceUsd, "0.09600000");
+    assert.equal(priced.canProceed, false);
+    process.env.STUDIO_PROVIDER_MODE = "fixture";
     await assert.rejects(projectCosts("another-studio", project.publicId));
     await database.jobOperation.update({ where: { jobId_key: { jobId: job.id, key: "voice:test" } }, data: { state: "uncertain" } });
     await assert.rejects(assertReviewedOperations(database, project.id), /pendiente de revisión/);
