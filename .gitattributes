@@ -4,3 +4,4 @@
 *.service text eol=lf
 *.py      text eol=lf
 *.sql     text eol=lf
+docs/animaciones.json text eol=lf
