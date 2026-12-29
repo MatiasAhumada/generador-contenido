@@ -1,8 +1,13 @@
 import { z } from "zod";
 import { automaticShortProviderResponse } from "./automatic-short.schema";
+import { animationStyles, localDuration } from "@/constants/animation.constant";
+import { MIN_STORY_SECONDS, STORY_SECONDS } from "@/constants/story.constant";
+import { shortDuration, shortStyle } from "./short.schema";
 
-const production = z.strictObject({
-  version: z.literal(1),
+const editorialText = z.string().trim().min(1).regex(/^[\p{L}\p{M}\p{N} .,¿?¡!'"«»“”():–—-]+$/u)
+  .refine(text => !/(?:\w+\s*\(|\b(?:javascript|data|file):|(?:^|\s)\S+\.\w{2,}\b)/iu.test(text));
+
+const common = z.strictObject({
   genero: z.string().trim().min(1).max(80),
   criterios_revision: z.array(z.string().trim().min(1).max(300)).min(1).max(8),
   recursos: z.array(z.strictObject({
@@ -11,9 +16,32 @@ const production = z.strictObject({
   })).min(4).max(24),
 });
 
-export const productionProposal = automaticShortProviderResponse.extend({ produccion: production });
+const historical = common.extend({ version: z.literal(1) });
+const current = common.extend({
+  genero: editorialText.max(80),
+  criterios_revision: z.array(editorialText.max(300)).min(1).max(8),
+});
+const premium = current.extend({
+  version: z.literal(2),
+  modalidad: z.literal("premium"),
+  estilo: shortStyle,
+  duracion_s: z.union([shortDuration, z.number().min(MIN_STORY_SECONDS).max(STORY_SECONDS)]),
+  capacidades: z.strictObject({ voz: z.literal("openrouter"), visual: z.literal("editorial") }),
+});
+export const localSeconds = z.number().min(localDuration.min).max(localDuration.max);
+const local = current.extend({
+  version: z.literal(2),
+  modalidad: z.literal("local"),
+  estilo: z.enum(animationStyles),
+  duracion_s: localSeconds,
+  capacidades: z.strictObject({ voz: z.literal("openrouter"), visual: z.literal("local") }),
+});
 
-export const productionPlan = productionProposal.extend({
+export const productionMode = z.discriminatedUnion("modalidad", [local, premium]);
+export const productionProposal = automaticShortProviderResponse.extend({ produccion: productionMode });
+const storedProposal = productionProposal.extend({ produccion: z.union([historical, productionMode]) });
+
+export const productionPlan = storedProposal.extend({
   idea: z.string().trim().min(1).max(4000),
 }).refine(({ guion, direccion, produccion }) => {
   const scenes = direccion.escenas;

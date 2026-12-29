@@ -21,14 +21,14 @@ export const studioShortRequest = shortRequestSchema.transform(request => {
   return { ...request, duracion: STORY_SECONDS };
 });
 
-export const shortPlanSchema: z.ZodType<ShortPlan> = z.object({
-  investigacion: z.object({ resumen: z.string().min(1).max(6000),
-    fuentes: z.array(z.object({ titulo: z.string().min(1).max(240), url: z.url({ protocol: /^https?$/ }), aporte: z.string().max(1000) })).max(10),
+export const shortPlanSchema: z.ZodType<ShortPlan> = z.strictObject({
+  investigacion: z.strictObject({ resumen: z.string().min(1).max(6000),
+    fuentes: z.array(z.strictObject({ titulo: z.string().min(1).max(240), url: z.url({ protocol: /^https?$/ }), aporte: z.string().max(1000) })).max(10),
     avisos: z.array(z.string().max(1000)).max(10), simulada: z.boolean().default(false) }),
-  bloques: z.array(z.object({ id: z.string().regex(/^B\d{3}$/), texto: z.string().min(1),
+  bloques: z.array(z.strictObject({ id: z.string().regex(/^B\d{3}$/), texto: z.string().min(1),
     direccion: z.string().min(1).max(2500), camara: z.enum(["acercar", "alejar", "panorama"]) })).min(2).max(12),
-  publicacion: z.object({ titulo: z.string().min(1).max(100), descripcion: z.string().max(4000), hashtags: z.array(z.string().max(80)).max(10) }),
-  musica: z.object({ bpm: z.number().int().min(65).max(140), notas: z.array(z.number().int().min(36).max(84)).min(4).max(8), caracter: z.string().max(500) }),
+  publicacion: z.strictObject({ titulo: z.string().min(1).max(100), descripcion: z.string().max(4000), hashtags: z.array(z.string().max(80)).max(10) }),
+  musica: z.strictObject({ bpm: z.number().int().min(65).max(140), notas: z.array(z.number().int().min(36).max(84)).min(4).max(8), caracter: z.string().max(500) }),
 });
 export function shortPlanResponseSchema(schema: z.ZodType = shortPlanSchema) {
   return z.toJSONSchema(schema, { target: "draft-7", override: ({ jsonSchema }) => {

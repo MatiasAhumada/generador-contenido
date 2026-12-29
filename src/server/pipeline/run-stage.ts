@@ -1,6 +1,6 @@
 import { MIN_STORY_SECONDS } from "@/constants/story.constant";
 import { requireReviewedStory } from "./story-check";
-import { readProduction } from "@/server/domain/production-plan";
+import { requirePremiumProduction } from "@/server/domain/production-plan";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizeShortMetadata } from "./short-metadata";
 import { castOf, assertCurrentCastDirection } from "./cast";
@@ -250,8 +250,13 @@ async function designVoice(context: Context): Promise<StageResult> {
 }
 export async function runStage(context: Context, step: VerticalStep): Promise<StageResult> {
   context.signal.throwIfAborted();
-  if (automaticShort(context.project.config) && ["voz", "revision_audio", "assets", "callouts", "render"].includes(step)) {
-    readProduction(stepOutputs(context.project, "guion"));
+  const script = stepOutputs(context.project, "guion");
+  const profile = asJsonObject(context.project.config).shorts;
+  const explicitMode = Object.hasOwn(asJsonObject(profile ?? {}), "modalidad");
+  const production = automaticShort(context.project.config) || explicitMode || Object.hasOwn(script, "produccion");
+  const visualJob = ["cast-frame", "visual-proposal", "style-guide", "catalog-design", "moodboard"].includes(context.job.kind);
+  if (production && (visualJob || ["voz", "revision_audio", "assets", "callouts", "render"].includes(step))) {
+    requirePremiumProduction(script, context.project.config);
     if (asJsonObject(context.project.config).guion_verificable) {
       requireReviewedStory(context.project, await scriptBlocks(context));
     }
