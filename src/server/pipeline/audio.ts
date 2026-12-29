@@ -14,6 +14,8 @@ import { ProviderRejected, StageFailure } from "@/server/errors/job-errors";
 import { readBlob } from "@/server/storage/media";
 import { directShortAudio, allocateShortSeconds } from "./short-audio";
 import type { VoiceBeat } from "@/schemas/voice-direction.schema";
+import { alignWords } from "@/server/domain/narration";
+import { LOCAL_RELEASE_SECONDS } from "@/constants/story.constant";
 
 const WAV_HEADER = 44;
 const MAX_SECTION_CHARS = 4500;
@@ -33,6 +35,7 @@ export interface SpeechContext {
   update: (fraction: number, message: string) => Promise<void>;
   slotSeconds?: number;
   flexibleDuration?: boolean;
+  local?: boolean;
   minimumSeconds?: number;
   directions?: Record<string, VoiceBeat>;
 }
@@ -236,13 +239,17 @@ export async function assembleVoice(blocks: ScriptBlock[], sections: AudioPart[]
     const local = part.marks.filter((mark) => mark.s <= end - start).map((mark) => ({
       w: mark.w, s: rounded(mark.s + start), e: rounded(Math.min(end, mark.e + start)),
     }));
-    marks.push(...local);
     const members = part.blocks.flatMap((id) => {
       const block = byId.get(id);
       if (!block) return [];
       return [block];
     });
-    const ranges = blockRanges(members, local);
+    const aligned = alignWords(members.flatMap(block => words(block.texto)), local, marks.length);
+    let timed = local;
+    if (aligned.length) timed = aligned;
+    else if (context.local) part.estimated = true;
+    marks.push(...timed);
+    const ranges = blockRanges(members, timed);
     if (context.slotSeconds && ranges.length === 1) { ranges[0].t_in = rounded(start); ranges[0].t_out = rounded(end); }
     allBlocks.push(...ranges);
     const filename = `${part.id}.wav`;
@@ -250,14 +257,24 @@ export async function assembleVoice(blocks: ScriptBlock[], sections: AudioPart[]
     sectionMeta.push({ id: part.id, bloques: part.blocks, archivo: filename, t_in: rounded(start), t_out: rounded(end),
       marcas: part.marks, estimadas: part.estimated, dirigida: Boolean(part.directed), ritmo_aplicado: part.playbackRate ?? 1, duracion_original: part.originalSeconds ?? durationFor(part.pcm), metricas: pcmMetrics(part.pcm), ...(direction && { direccion: direction }) });
   }
+  if (context.local && !preview && marks.length) {
+    const release = Math.round((marks[marks.length - 1].e + LOCAL_RELEASE_SECONDS) * SAMPLE_RATE) * 2;
+    if (release > byteCount) {
+      chunks.push(Buffer.alloc(release - byteCount));
+      byteCount = release;
+    }
+  }
+  if (!preview) files.push(await jsonDraft("palabras.json", marks.map((mark, indice) => ({
+    indice, visible: mark.w, hablado: mark.w, inicio: mark.s, fin: mark.e, ...mark,
+  }))));
   let audio = "narracion.wav";
   if (preview) audio = "preview.wav";
   files.push(await draftArtifact(audio, encodeWav(Buffer.concat(chunks, byteCount))));
   const duration = rounded(byteCount / (SAMPLE_RATE * 2));
   const output = asJsonObject({ pista: audio, archivo: audio, audio, meta: "audio_meta.json", duracion: duration,
     palabras: marks, bloques: allBlocks, secciones: sectionMeta, controles: { ...context.voice, ...(context.voice.proveedor === "cartesia" && { voz_id: effectiveVoiceId(context.voice) }) },
-    simulado: context.fixture, estimadas: sections.some((part) => part.estimated), silencio_anadido: rounded(added),
-    marcas_tts: {}, avisos_marcas: sections.some(part => part.estimated) ? ["Los tiempos de palabras son estimados."] : [],
+    simulado: context.fixture, estimadas: sectionMeta.some(section => section.estimadas), silencio_anadido: rounded(added),
+    marcas_tts: {}, avisos_marcas: sectionMeta.some(section => section.estimadas) ? ["Los tiempos de palabras son estimados."] : [],
     avisos_audio: target && duration > target + .01 ? [`El montaje se amplió a ${duration.toFixed(1)} s para conservar la narración completa.`] : [],
     resumen: `${marks.length} palabras de audio` });
   files.push(await jsonDraft("audio_meta.json", output));

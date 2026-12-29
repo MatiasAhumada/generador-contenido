@@ -20,6 +20,8 @@ import { signedProjectSteps } from "@/server/domain/project-view";
 import { voiceCost } from "@/server/domain/money";
 import { imageOptions } from "@/server/domain/visual";
 import { MOODBOARD_AXES, moodboardAxis } from "@/server/domain/moodboard";
+import { LOCAL_VOICE_PENDING } from "@/constants/story.constant";
+import { defaultVoice, speechModel } from "@/schemas/speech.schema";
 import { ApiError } from "@/server/errors/api-error";
 import { notFound } from "@/server/http/route";
 import { briefOptions, calculateBrief, ingest, selectModel, voiceOptions } from "@/server/pipeline/text";
@@ -186,6 +188,11 @@ async function planDetails(database: Database, studioId: string, project: Projec
     savedAutomaticVoice = asJsonObject(asJsonObject(project.config).voz_automatica ?? {});
   }
   const voiceInput = { idioma: brief.idioma_salida, ...resolveAutomaticVoice(savedAutomaticVoice, voiceParams, project.steps.find(s=>s.key==="guion")?.outputs, Boolean(project.steps.find(s=>s.key==="voz")?.activeNumber)), ...presetVoice, ...command.opciones.preview?.params };
+  if (modality === "local" && plan.steps.includes("voz")) {
+    if (mode === "live") throw new ApiError(409, "LOCAL_VOICE_PENDING", LOCAL_VOICE_PENDING);
+    const model = speechModel.safeParse(savedAutomaticVoice.modelo_openrouter).data ?? defaultVoice.modelo_openrouter;
+    Object.assign(voiceInput, defaultVoice, { modelo_openrouter: model, idioma: "es" });
+  }
   const effectiveVoice = voiceOptions.parse(command.tipo === "cast-frame" ? {} : voiceInput);
   if (command.opciones.preview?.voz_id) effectiveVoice.voz_id = command.opciones.preview.voz_id;
   const model = command.tipo === "cast-frame" ? { model: "gpt-6-luna", effort: "medium" } : selectModel(snapshot(plan.signed.get("guion")?.params ?? {}).json, command.opciones.adjustment);

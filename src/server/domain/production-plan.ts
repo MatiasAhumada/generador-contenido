@@ -37,16 +37,20 @@ export function requireAvailableTarget(target: ProductionTarget) {
   if (target.modalidad === "local" && !localAdapters[target.estilo].enabled) invalid();
 }
 
-function authorize(mode: ProductionTarget, target: ProductionTarget) {
+function matchTarget(mode: ProductionTarget, target: ProductionTarget) {
   if (mode.modalidad !== target.modalidad || mode.estilo !== target.estilo
     || mode.duracion_s !== target.duracion_s) invalid();
-  requireAvailableTarget(target);
 }
 
 export function compileProduction(raw: unknown, target: ProductionTarget) {
+  requireAvailableTarget(target);
+  return compileNarration(raw, target);
+}
+
+export function compileNarration(raw: unknown, target: ProductionTarget) {
   const plan = parsePlan(raw);
   if (plan.produccion.version !== 2) invalid();
-  authorize(plan.produccion, target);
+  matchTarget(plan.produccion, target);
   return { plan, blocks: plan.guion.bloques, scenes: plan.direccion.escenas };
 }
 
@@ -63,5 +67,5 @@ export function readProduction(outputs: Record<string, unknown>) {
 export function requirePremiumProduction(outputs: Record<string, unknown>, config: unknown) {
   const mode = readProduction(outputs)?.plan.produccion;
   if (!mode || mode.version !== 2 || mode.modalidad !== "premium") invalid();
-  authorize(mode, productionTarget(config));
+  matchTarget(mode, productionTarget(config));
 }

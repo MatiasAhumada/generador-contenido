@@ -1,6 +1,8 @@
-import { MIN_STORY_SECONDS } from "@/constants/story.constant";
+import { requireLocalTiming } from "@/server/domain/narration";
+import { spendingMode } from "@/server/domain/production-spending";
+import { LOCAL_VOICE_PENDING, MIN_STORY_SECONDS } from "@/constants/story.constant";
 import { requireReviewedStory } from "./story-check";
-import { requirePremiumProduction } from "@/server/domain/production-plan";
+import { requirePremiumProduction, compileNarration, productionTarget } from "@/server/domain/production-plan";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizeShortMetadata } from "./short-metadata";
 import { castOf, assertCurrentCastDirection } from "./cast";
@@ -125,6 +127,7 @@ async function rewrite(context: Context, blocks: ScriptBlock[], selected: string
   return blocks.map((block) => ({ ...block, ...replacements.get(block.id) }));
 }
 function speechContext(context: Context): SpeechContext {
+  const local = spendingMode(context.project.config) === "local";
   const cached = asJsonObject(asJsonObject(context.project.config).direccion_elenco ?? {}).direccion;
   let automatic = hybridDirection.safeParse(cached ?? stepOutputs(context.project, "guion").direccion_hibrida ?? stepOutputs(context.project, "assets").direccion_hibrida).data;
   if (automatic && castOf(context).length) { try { assertCurrentCastDirection(context, automatic); } catch { automatic = undefined; } }
@@ -138,12 +141,19 @@ function speechContext(context: Context): SpeechContext {
       if (block) directions[block.id] = automaticVoiceBeat(block.texto, scene);
     });
   }
+  let slotSeconds: number | undefined = shortProfile(context.project.config) && SHORT_SCENE_SECONDS;
+  const flexibleDuration = local || automaticShort(context.project.config);
+  if (flexibleDuration) {
+    const count = z.array(z.unknown()).safeParse(stepOutputs(context.project, "guion").bloques).data?.length ?? 1;
+    slotSeconds = productionTarget(context.project.config).duracion_s / Math.max(1, count);
+  }
   const custom = z.record(z.string(), voiceBeat).parse(stepParams(context.project, "voz").direccion_bloques ?? {});
   return {
     claim: context.claim, projectId: context.project.id, signal: context.signal, rate: context.payload.rateUsd,
     fixture: context.payload.providerMode === "fixture", voice: voiceOptions.parse(context.payload.effectiveVoice),
-    minimumSeconds: asJsonObject(context.project.config).guion_verificable ? MIN_STORY_SECONDS : undefined,
-    update: context.update, flexibleDuration: automaticShort(context.project.config), slotSeconds: automaticShort(context.project.config) ? Number(asJsonObject(asJsonObject(context.project.config).shorts).duration) / Math.max(1, z.array(z.unknown()).safeParse(stepOutputs(context.project, "guion").bloques).data?.length ?? 1) : shortProfile(context.project.config) && SHORT_SCENE_SECONDS,
+    local,
+    ...(!local && asJsonObject(context.project.config).guion_verificable && { minimumSeconds: MIN_STORY_SECONDS }),
+    update: context.update, flexibleDuration, slotSeconds,
     directions: { ...directions, ...custom },
   };
 }
@@ -181,7 +191,7 @@ async function rerecord(context: Context): Promise<StageResult> {
     if (section.archivo && section.marcas) {
       const path = stageArtifactPath(context.project, "voz", section.archivo.split("/").at(-1) ?? section.archivo);
       parts.push({ id: section.id, blocks: section.bloques, pcm: wavPcm(await projectBlob(context, path)),
-        marks: section.marcas, estimated: Boolean(section.estimadas), directed: Boolean(section.dirigida),
+        marks: section.marcas, estimated: section.estimadas ?? true, directed: Boolean(section.dirigida),
         playbackRate: section.ritmo_aplicado, originalSeconds: section.duracion_original });
       continue;
     }
@@ -224,6 +234,10 @@ async function reviewAudio(context: Context): Promise<StageResult> {
     if (!spoken || spoken.t_in == null || spoken.t_out == null) issues.push({ bloque: block.id, tipo: "sin_marcas" });
     else if (spoken.texto && spoken.texto !== block.texto) issues.push({ bloque: block.id, tipo: "texto_distinto" });
   }
+  if (spendingMode(context.project.config) === "local") {
+    requireLocalTiming(metadata);
+    if (issues.length) throw new StageFailure("EDITORIAL_TIMING_REQUIRED", "Regrabá el guion vigente.");
+  }
   const audio = "narracion.wav";
   const meta = "audio_meta.json";
   const original = await projectArtifact(context, fileString.safeParse(voice.pista ?? metadata.pista).data ?? stageArtifactPath(context.project, "voz", audio));
@@ -256,7 +270,13 @@ export async function runStage(context: Context, step: VerticalStep): Promise<St
   const production = automaticShort(context.project.config) || explicitMode || Object.hasOwn(script, "produccion");
   const visualJob = ["cast-frame", "visual-proposal", "style-guide", "catalog-design", "moodboard"].includes(context.job.kind);
   if (production && (visualJob || ["voz", "revision_audio", "assets", "callouts", "render"].includes(step))) {
-    requirePremiumProduction(script, context.project.config);
+    if (!visualJob && ["voz", "revision_audio"].includes(step) && spendingMode(context.project.config) === "local") {
+      if (step === "voz" && context.payload.providerMode === "live") throw new StageFailure("LOCAL_VOICE_PENDING", LOCAL_VOICE_PENDING);
+      compileNarration({ idea: script.idea, produccion: script.produccion, guion: script.short_plan,
+        direccion: script.direccion_automatica, voz_principal: script.voz_principal }, productionTarget(context.project.config));
+    } else {
+      requirePremiumProduction(script, context.project.config);
+    }
     if (asJsonObject(context.project.config).guion_verificable) {
       requireReviewedStory(context.project, await scriptBlocks(context));
     }

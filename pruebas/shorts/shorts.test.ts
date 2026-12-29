@@ -8,7 +8,6 @@ import { fixtureShortPlan, validateShortPlan } from "@/server/domain/short";
 import { shortRequestSchema } from "@/schemas/short.schema";
 import { encodeWav, wavPcm } from "@/server/pipeline/audio";
 import { fitShortAudio } from "@/server/pipeline/short-audio";
-import { shortMusic } from "@/server/pipeline/short-music";
 import { durationFor, SAMPLE_RATE } from "@/server/domain/pcm";
 import { codexJson } from "@/server/providers/codex";
 
@@ -22,12 +21,9 @@ test("los presets respetan 30/45/60 segundos, escenas de 5 s y distinguen invest
     const live = structuredClone(plan);
     live.investigacion.simulada = false;
     assert.throws(() => validateShortPlan(live, profile), /dos fuentes/);
-    assert.equal(durationFor(wavPcm(shortMusic(plan.musica, duration))), duration);
   }
   assert.ok(!shortRequestSchema.safeParse({ idea: "Un tema demasiado corto", duracion: 40, estilo: "editorial" }).success);
   assert.ok(!shortRequestSchema.safeParse({ idea: "Un short con referencias", duracion: 30, estilo: "editorial", referencias: ["foto.jpg"] }).success);
-  const pcm = wavPcm(shortMusic({ bpm: 96, notas: [48, 55, 60, 64], caracter: "curioso" }, 1));
-  assert.ok(pcm.some((value) => value > 0), "La banda sonora debe contener audio, no silencio.");
 });
 
 test("ajusta voz sin cortar palabras y conserva las marcas dentro de los cinco segundos", async () => {

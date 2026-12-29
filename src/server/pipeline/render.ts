@@ -17,8 +17,7 @@ import { composeScenes, projectFormat, sourceAudio, storedCompositions, visualHa
 import { optimizeImage } from "./images";
 import { ffmpeg, mediaEnvironment } from "./media-process";
 import { shortProfile } from "@/server/domain/short";
-import { shortPlanSchema } from "@/schemas/short.schema";
-import { duckMusic, shortMusic } from "./short-music";
+import { duckMusic } from "./short-music";
 import { renderMotionClip, verifySceneMotion } from "./motion-render";
 import { renderThreeClip } from "./three-render";
 import { automaticShort } from "./automatic-short";
@@ -173,11 +172,11 @@ async function mixAudio(context: StageContext, settings: z.output<typeof renderS
   const labels = ["[voice]"];
   const sound = settings.sonido;
   if (!sound.activo) return { inputs, filter: tracks.join(";"), label: labels[0] };
-  const localTrack = z.string().safeParse(stepOutputs(context.project, "callouts").musica).data;
-  const musicPath = sound.musica || localTrack;
-  if (automaticShort(context.project.config) && musicPath && musicPath !== localTrack
-    && !sound.fuentes.some(source => source.archivo === musicPath && source.licencia.trim())) {
-    throw new StageFailure("SHORT_MUSIC_LICENSE", "Falta la licencia de la música elegida. Usá la pista local o desactivá el sonido de fondo.");
+  const musicPath = sound.musica;
+  const paths = sound.efectos.map(effect => effect.archivo);
+  if (musicPath) paths.push(musicPath);
+  if (paths.some(path => !sound.fuentes.some(source => source.archivo === path && source.licencia.trim()))) {
+    throw new StageFailure("SHORT_MUSIC_LICENSE", "Registrá la fuente y licencia de cada pista o desactivá el fondo.");
   }
   if (musicPath) {
     const music = await projectArtifact(context, musicPath);
@@ -206,13 +205,6 @@ export async function makeCallouts(context: StageContext): Promise<StageResult> 
   if (!automaticShort(context.project.config)) assertCastComposition(context, scenes);
   const files = [await jsonDraft("montaje.json", { escenas: scenes })];
   const outputs = asJsonObject({ escenas: scenes, montaje: "montaje.json", resumen: `${scenes.length} planos compuestos` });
-  const profile = shortProfile(context.project.config);
-  if (profile) {
-    const plan = shortPlanSchema.parse(stepOutputs(context.project, "guion").short_plan);
-    files.push(await draftArtifact("musica.wav", shortMusic(plan.musica, (await sourceAudio(context.project)).duracion)));
-    outputs.musica = "musica.wav";
-    outputs.musica_plan = asJsonObject(plan.musica);
-  }
   return { outputs, files, size: scenes.length,
     units: scenes.map((scene) => ({ key: scene.id, outputs: asJsonObject(scene) })) };
 }

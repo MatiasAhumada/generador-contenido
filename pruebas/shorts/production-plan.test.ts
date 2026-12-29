@@ -2,7 +2,7 @@ import { localAdapters } from "@/server/domain/local-animation";
 import { animationStyles } from "@/constants/animation.constant";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compileProduction, readProduction, productionTarget, requirePremiumProduction } from "@/server/domain/production-plan";
+import { compileNarration, compileProduction, readProduction, productionTarget, requirePremiumProduction } from "@/server/domain/production-plan";
 import { fixtureAutomaticStory, fixtureProposal } from "@/server/pipeline/automatic-short";
 import { productionProposal } from "@/schemas/production-plan.schema";
 import { shortPlanResponseSchema } from "@/schemas/short.schema";
@@ -79,6 +79,7 @@ test("los nueve estilos admiten planificación local y bloquean ejecución y esc
       assert.equal(productionProposal.safeParse({ ...story, produccion: { ...produccion, duracion_s } }).success,
         duracion_s >= 55 && duracion_s <= 59);
     }
+    assert.equal(compileNarration(raw, local).blocks.length, story.guion.bloques.length);
     assert.throws(() => compileProduction(raw, local));
     assert.throws(() => compileProduction(proposal(), local));
     assert.throws(() => compileProduction(raw, target));

@@ -9,7 +9,7 @@ import { cameraMovement, cameraWindow, cardSchema, composition, graphicsOptions,
   type CameraMovement, type Composition, type Scene } from "@/server/domain/visual";
 import type { ProjectDetails } from "@/server/repository/project.repository";
 import { StageFailure } from "@/server/errors/job-errors";
-import { wordMark } from "@/server/domain/pcm";
+import { wordMark, type WordMark } from "@/server/domain/pcm";
 import { readBlob } from "@/server/storage/media";
 import { projectArtifact, stepOutputs, stepParams } from "./context";
 import { moodboardByKey } from "@/server/repository/moodboard.repository";
@@ -18,13 +18,17 @@ import { shortPlanSchema } from "@/schemas/short.schema";
 import { cartoonAnimation } from "@/schemas/automatic-short.schema";
 import { SHORT_SCENE_SECONDS } from "@/constants/shorts.constant";
 
-const audioSchema = z.object({ estimadas:z.boolean().optional(), pista: z.string().min(1), duracion: z.number().positive().max(7200),
+const audioSchema = z.object({ simulado: z.boolean().optional(), estimadas:z.boolean().optional(), pista: z.string().min(1), duracion: z.number().positive().max(7200),
   bloques: z.array(z.object({ id: z.string(), texto: z.string(), t_in: z.number().nullish(), t_out: z.number().nullish() })).max(1200),
   palabras: z.array(wordMark).max(90_000).default([]),
 });
 const maxSceneSeconds = z.number().min(2).max(30).default(8);
 const sceneArray = z.array(sceneSchema).min(1).max(600);
 const compositionArray = z.array(composition).min(1).max(600);
+
+export function captionEnd(group: WordMark[], cut: number, nextStart = cut) {
+  return Math.min(cut, nextStart, Math.max(group.at(-1)?.e ?? group[0].e, group[0].s + 0.12));
+}
 
 export function visualHash(value: unknown) {
   return createHash("sha256").update(canonicalJson(asJsonObject(value))).digest("hex");
@@ -197,7 +201,7 @@ export async function composeScenes(project: ProjectDetails): Promise<Compositio
       const groupSize = asJsonObject(project.config).historias_animadas === true ? 3 : 5;
       for (let i = 0; i < marks.length; i += groupSize) {
         const group = marks.slice(i, i + groupSize);
-        const end = Math.min(scene.t_out, marks[i + groupSize]?.s ?? scene.t_out, Math.max(group.at(-1)?.e ?? group[0].e, group[0].s + 0.12));
+        const end = captionEnd(group, scene.t_out, marks[i + groupSize]?.s);
         const text = group.map((word) => word.w).join(" ").slice(0, 200);
         if (end > group[0].s && text) captions.push({ t_in: group[0].s, t_out: end, texto: text });
       }

@@ -17,7 +17,7 @@ interface ReviewContext {
   signal: AbortSignal;
 }
 
-export async function prepareStory(context: ReviewContext, idea: string, director = codexJson, history = recentScripts) {
+export async function prepareStory(context: ReviewContext, idea: string, director = codexJson, history = recentScripts, mode: "local" | "premium" = "premium") {
   checkIdea(idea);
   const simulated = context.payload.providerMode === "fixture";
   const studio = context.claim.studioId;
@@ -36,8 +36,10 @@ export async function prepareStory(context: ReviewContext, idea: string, directo
   const research = kind === "hechos";
   let instructions = "Ficción pura, sin hechos reales ni fuentes.";
   if (research) instructions = "Investigá en la web. Cada afirmación requiere dos fuentes originales de editores independientes. Conservá título, URL y aporte preciso. Omití datos dudosos. simulada=false.";
+  let length = "";
+  if (mode === "premium") length = "Escribí 90–110 palabras en total.";
   const guidance = [
-    isolation, "No repitas historias, remates o guiones anteriores. Escribí 90–110 palabras en total. B001 es solo un gancho de 1 a 3 palabras en 0–2 s. Desde B002 desarrollo, luego un bloque de giro y otro de cierre.",
+    isolation, length, "No repitas historias, remates o guiones anteriores. B001 es solo un gancho de 1 a 3 palabras en 0–2 s. Desde B002 desarrollo, luego un bloque de giro y otro de cierre.",
     instructions,
     JSON.stringify({ anteriores: previous }),
   ].join("\n");
