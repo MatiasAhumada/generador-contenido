@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import puppeteer from "puppeteer-core";
 import sharp from "sharp";
+import { CARTOON_PROBE } from "@/lib/cartoon-probe-script";
 import { THREE_SCENE_SCRIPT } from "@/lib/three-scene-script";
 import type { CartoonAnimation } from "@/schemas/automatic-short.schema";
 import { StageFailure } from "@/server/errors/job-errors";
@@ -19,7 +20,7 @@ function moduleSource() {
   return threeModule;
 }
 
-async function session(scene: CartoonAnimation, size = { width: 540, height: 960 }) {
+async function session(scene: CartoonAnimation | null, size = { width: 540, height: 960 }) {
   const executablePath = process.env.STUDIO_CHROMIUM_BINARY || undefined;
   let browser;
   try {
@@ -35,7 +36,7 @@ async function session(scene: CartoonAnimation, size = { width: 540, height: 960
     await page.setOfflineMode(true);
     const source = await moduleSource();
     const direction = JSON.stringify(scene).replace(/</g, "\\u003c");
-    await page.setContent(`<html><head><style>html,body{margin:0;width:${size.width}px;height:${size.height}px;overflow:hidden}canvas{display:block}</style></head><body><script>window.DIRECTION=${direction};window.RENDER_SIZE=${JSON.stringify(size)}</script><script type="module">import * as THREE_MODULE from "data:text/javascript;base64,${source}";window.THREE=THREE_MODULE;${THREE_SCENE_SCRIPT}</script></body></html>`, { waitUntil: "load" });
+    await page.setContent(`<html><head><style>html,body{margin:0;width:${size.width}px;height:${size.height}px;overflow:hidden}canvas{display:block}</style></head><body><script>window.DIRECTION=${direction};window.RENDER_SIZE=${JSON.stringify(size)}</script><script type="module">import * as THREE_MODULE from "data:text/javascript;base64,${source}";window.THREE=THREE_MODULE;${scene === null ? CARTOON_PROBE : THREE_SCENE_SCRIPT}</script></body></html>`, { waitUntil: "load" });
     await page.waitForFunction("window.THREE_READY === true", { timeout: 15_000 });
     return { browser, page };
   } catch (error) {
@@ -43,6 +44,8 @@ async function session(scene: CartoonAnimation, size = { width: 540, height: 960
     throw new StageFailure("THREE_RENDER_UNAVAILABLE", "No se pudo iniciar la escena 3D local. Revisá Chromium y WebGL.", { cause: error });
   }
 }
+
+export function cartoonProbeSession() { return session(null); }
 
 export async function threeFrame(scene: CartoonAnimation, time: number): Promise<Buffer> {
   const { browser, page } = await session(scene);
