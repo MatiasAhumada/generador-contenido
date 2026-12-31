@@ -20,14 +20,18 @@ function moduleSource() {
   return threeModule;
 }
 
-async function session(scene: CartoonAnimation | null, size = { width: 540, height: 960 }) {
+export function launchThreeBrowser(size = { width: 540, height: 960 }) {
   const executablePath = process.env.STUDIO_CHROMIUM_BINARY || undefined;
-  let browser;
-  try {
-    browser = await puppeteer.launch({ executablePath, channel: executablePath ? undefined : "chrome", headless: true,
+  return puppeteer.launch({ executablePath, channel: executablePath ? undefined : "chrome", headless: true,
       pipe: true,
       env: mediaEnvironment(), defaultViewport: size,
       args: ["--enable-webgl", "--enable-unsafe-swiftshader", "--disable-background-networking", "--disable-sync", "--no-first-run"] });
+}
+
+async function session(scene: CartoonAnimation | null, size = { width: 540, height: 960 }) {
+  let browser;
+  try {
+    browser = await launchThreeBrowser(size);
     const page = await browser.newPage();
     if (process.env.STUDIO_THREE_DEBUG === "1") {
       page.on("pageerror", error => { if (error instanceof Error) console.error("three-pageerror", error.name, error.message.slice(0, 250)); });
