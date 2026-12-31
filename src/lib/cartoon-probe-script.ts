@@ -51,7 +51,30 @@ const canvas=document.createElement('canvas');
 canvas.width=540;
 canvas.height=960;
 const ctx=canvas.getContext('2d');
-window.capturePose=({shot,lift,caption,time})=>{
+const stations=[
+  [0x142340,0x73dffa,6,3],
+  [0x452351,0xff99b6,3,6],
+  [0x103f45,0x8fe082,8,2],
+  [0x512931,0xffbb60,4,4],
+  [0x231d59,0xc1acff,2,8]
+].map(([sky,tint,columns,rows])=>{
+  const group=new T.Group();
+  scene.add(group);
+  group.visible=false;
+  for(let column=0;column<columns;column++){
+    for(let row=0;row<rows;row++){
+      const light=new T.Mesh(new T.BoxGeometry(3.6/columns,.98/rows,.04),new T.MeshBasicMaterial({color:tint}));
+      light.position.set(((column+.5)/columns-.5)*4.3,1.55+row*1.55/rows,-2.1);
+      group.add(light);
+    }
+  }
+  return {sky,group};
+});
+window.capturePose=({shot,lift,caption,time,stage})=>{
+  if(Number.isInteger(stage)){
+    stations.forEach(({group},index)=>{group.visible=index===stage});
+    scene.background.setHex(stations[stage].sky);
+  }
   camera.position.set(...[[0,.4,7.6],[1.45,.7,5.9],[-1.6,.3,7]][shot]);
   camera.lookAt(0,.1,0);
   wave.rotation.z=.34+lift*2.25;
@@ -63,7 +86,7 @@ window.capturePose=({shot,lift,caption,time})=>{
   ctx.fillStyle='#ffffff';
   ctx.font='bold 48px Arial';
   ctx.textAlign='center';
-  ctx.fillText(caption,270,848);
+  ctx.fillText(caption,270,848,328);
   return canvas.toDataURL().split(',')[1];
 };
 window.THREE_READY=true;

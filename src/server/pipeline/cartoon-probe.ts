@@ -16,7 +16,13 @@ export function probePose(time: number) {
     lift: word.indice === 1 ? Math.sin(Math.PI * phase) : 0 };
 }
 
-type Pose = ReturnType<typeof probePose>;
+interface Pose {
+  time: number;
+  shot: number;
+  caption: string;
+  lift: number;
+  stage?: number;
+}
 
 export async function renderCartoonProbe(directory: string, fps: number, signal: AbortSignal,
   onFrame?: (frame: number) => void) {
@@ -24,20 +30,26 @@ export async function renderCartoonProbe(directory: string, fps: number, signal:
   signal.throwIfAborted();
   const cwd = await mkdtemp(join(directory, "cartoon-"));
   try {
-    const { browser, page } = await cartoonProbeSession();
-    try {
-      for (let frame = 0; frame < 3 * fps; frame++) {
-        signal.throwIfAborted();
-        const png = await page.evaluate((pose) =>
-          (window as Window & { capturePose?: (value: Pose) => string }).capturePose?.(pose),
-        probePose(frame / fps));
-        if (!png) throw new Error("Falta el cuadro cartoon");
-        await writeFile(join(cwd, frame + ".png"), Buffer.from(png, "base64"), { signal });
-        onFrame?.(frame);
-      }
-    } finally { await browser.close(); }
+    await captureCartoonFrames(cwd, 3 * fps, frame => probePose(frame / fps), signal, onFrame);
     await ffmpeg(["-framerate", String(fps), "-i", "%d.png", "-an", "-c:v", "libx264",
       "-threads", "2", "-pix_fmt", "yuv420p", "probe.mp4"], cwd, signal);
     return await readFile(join(cwd, "probe.mp4"), { signal });
   } finally { await rm(cwd, { recursive: true, force: true }); }
+}
+
+export async function captureCartoonFrames(cwd: string, frameCount: number, poseAt: (frame: number) => Pose,
+  signal: AbortSignal, onFrame?: (frame: number, bytes: number) => void) {
+  const { browser, page } = await cartoonProbeSession();
+  try {
+    for (let frame = 0; frame < frameCount; frame++) {
+      signal.throwIfAborted();
+      const png = await page.evaluate((pose) =>
+        (window as Window & { capturePose?: (value: Pose) => string }).capturePose?.(pose),
+      poseAt(frame));
+      if (!png) throw new Error("Falta el cuadro cartoon");
+      const bytes = Buffer.from(png, "base64");
+      await writeFile(join(cwd, frame + ".png"), bytes, { signal });
+      onFrame?.(frame, bytes.length);
+    }
+  } finally { await browser.close(); }
 }
