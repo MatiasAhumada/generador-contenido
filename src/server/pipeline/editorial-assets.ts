@@ -1,3 +1,5 @@
+import { premiumCartoonShots } from "./motion-plan";
+import { cartoonCard } from "./story-style";
 import { editorialClipResolution } from "@/server/domain/editorial-video";
 import { currentVideoCapabilities } from "@/server/providers/openrouter-video";
 import { hybridOperation } from "@/server/repository/hybrid.repository";
@@ -29,10 +31,24 @@ export async function editorialPlan(context: Pick<StageContext,"project">) {
  });
  if(new Set(shots.map(s=>s.frame.checksum)).size!==shots.length)throw new StageFailure("EDITORIAL_SCENE_FRAME_REQUIRED","Dos planos comparten la misma imagen base. Revisá las bases individuales; no se anima el mismo storyboard repetido.");
  const direction:HybridDirection={version:1,entorno:"local",continuidad:{personaje:JSON.stringify(timeline.direction.personajes),utileria:"Utilería del fotograma aprobado",estilo:"Cómic editorial del fotograma aprobado"},escenas:shots.map(s=>s.motion)};
- return {shots,direction,marksOrigin:timeline.marksOrigin,signature:timeline.signature,frameHash:visualHash(shots.map(s=>({id:s.id,checksum:s.frame.checksum})).reduce((o,s)=>({...o,[s.id]:s.checksum}),{}))};
+ const local = timeline.bases && premiumCartoonShots(timeline.scenes.map((scene, index) => ({ ...scene, frame: shots[index].frame })));
+ return {shots,local,direction,marksOrigin:timeline.marksOrigin,signature:timeline.signature,frameHash:visualHash(shots.map(s=>({id:s.id,checksum:s.frame.checksum})).reduce((o,s)=>({...o,[s.id]:s.checksum}),{}))};
 }
 export async function makeEditorialAssets(context:StageContext, transport?:ClipTransport) {
  const plan=await editorialPlan(context);
+ if (plan.local) {
+   const scenes = plan.local;
+   const outputs = asJsonObject({
+     escenas: scenes, fotogramas_aprobados: plan.frameHash, timeline: plan.signature,
+     marcas_origen: plan.marksOrigin, ficha: cartoonCard, plan: "plan.json",
+     resumen: `${plan.shots.length} bases y ${scenes.length} planos locales`,
+   });
+   const files = [await jsonDraft("plan.json", outputs), await jsonDraft("linea-de-tiempo.json", {
+     version: 3, signature: plan.signature, marksOrigin: plan.marksOrigin,
+     scenes: scenes.map(scene => ({ id: scene.id, base: scene.base, block: scene.bloque, start: scene.t_in, end: scene.t_out, frame: scene.checksum })),
+   })];
+   return { outputs, files, size: scenes.length, units: scenes.map(scene => ({ key: scene.id, outputs: asJsonObject(scene) })) };
+ }
  const frames=new Map<string,Buffer>();
  for(const shot of plan.shots){const original=await projectBlob(context,shot.frame.path!);if(createHash("sha256").update(original).digest("hex")!==shot.frame.checksum)throw new StageFailure("EDITORIAL_FRAME_CHANGED",`${shot.id}: el archivo no coincide con su imagen aprobada.`);const frame=await sharp(original).png({compressionLevel:9}).toBuffer();if(frame.length>3*1024*1024)throw new StageFailure("EDITORIAL_FRAME_SIZE",`${shot.id}: imagen inicial demasiado grande.`);frames.set(shot.id,frame);}
  const pending=[];

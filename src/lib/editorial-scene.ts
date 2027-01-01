@@ -34,6 +34,12 @@ function figure(scene: CartoonAnimation, row: ReturnType<typeof set>["entries"][
   const smile = a.gesto === "sonreir" ? 1 : 0;
   const gaze = a.mirada === "otro" ? 7 * reaction : a.mirada === "objeto" ? -5 * reaction : 0;
   const lean = (surprise ? -5 : a.gesto === "mostrar" ? 4 : 1) * action + Math.sin(time * 2) * .45;
+  let lift = 0;
+  if (scene.arte === "caricatura") {
+    if (a.gesto === "mostrar" || a.gesto === "senalar") lift = -74 * action;
+    if (a.gesto === "sorpresa") lift = -115 * reaction;
+    if (a.gesto === "pensar") lift = -45 * reaction;
+  }
   const headShape = d.altura === "alta" ? "M-53 -92Q-63 -165 0 -177Q67 -164 54 -92Q48 -34 0 -29Q-49 -37 -53 -92Z" : "M-58 -98Q-58 -165 0 -170Q65 -158 57 -96Q53 -38 0 -32Q-54 -39 -58 -98Z";
   const hair = d.accesorio === "gorro" ? `<path d="M-61 -145Q-10 -213 56 -150L57 -125H-62Z" fill="${d.pelo}" stroke="${ink}" stroke-width="8"/>` : `<path d="M-58 -132Q-56 -207 -4 -193Q54 -211 61 -129Q30 -155 7 -151Q-26 -115 -58 -132Z" fill="${d.pelo}" stroke="${ink}" stroke-width="8"/>`;
   const mouth = surprise ? `<ellipse cx="0" cy="-58" rx="8" ry="${5 + 8 * reaction}" fill="${ink}"/>` : `<path d="M-15 -57Q0 ${smile ? -35 - 8 * reaction : -52 + 3 * reaction} 15 -57" fill="none" stroke="${ink}" stroke-width="5" stroke-linecap="round"/>`;
@@ -42,7 +48,7 @@ function figure(scene: CartoonAnimation, row: ReturnType<typeof set>["entries"][
   return `<g data-character="${xml(d.id)}" transform="translate(${x} ${y}) scale(${size}) rotate(${lean})"><ellipse cx="0" cy="174" rx="94" ry="18" fill="${ink}" opacity=".2"/>
     <path d="M-53 43L-58 166M53 43L58 166" stroke="${ink}" stroke-width="29" stroke-linecap="round"/><path d="M-50 42L-54 155M50 42L54 155" stroke="#3f5054" stroke-width="19" stroke-linecap="round"/>
     <path d="M-78 -24Q-57 -53 -26 -44L0 -36L30 -44Q66 -49 78 -21L94 100Q0 135 -94 100Z" fill="${d.ropa}" stroke="${ink}" stroke-width="10" stroke-linejoin="round"/>${clothingInk}
-    <path d="M-67 -12Q-98 27 -86 67M67 -12Q96 22 83 67" stroke="${ink}" stroke-width="27" fill="none" stroke-linecap="round"/><path d="M-67 -12Q-98 27 -86 67M67 -12Q96 22 83 67" stroke="${d.piel}" stroke-width="19" fill="none" stroke-linecap="round"/>
+    <path d="M-67 -12Q-98 27 -86 67M67 -12Q96 22 ${83 - lift * .4} ${67 + lift}" stroke="${ink}" stroke-width="27" fill="none" stroke-linecap="round"/><path d="M-67 -12Q-98 27 -86 67M67 -12Q96 22 ${83 - lift * .4} ${67 + lift}" stroke="${d.piel}" stroke-width="19" fill="none" stroke-linecap="round"/>
     <g data-pose="rostro" transform="translate(${gaze} ${-4 * reaction}) rotate(${(profile ? 5 : -3) * reaction})"><path d="${headShape}" fill="${d.piel}" stroke="${ink}" stroke-width="9"/>${headInk}${hair}
     <path d="M-40 -105Q-27 ${-112 - 15 * reaction * surprise} -12 -103M13 -103Q30 ${-112 - 13 * reaction * surprise} 42 -104" fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round"/>
     <ellipse cx="-27" cy="-86" rx="${7 + 2 * reaction * surprise}" ry="${8 + 3 * reaction * surprise}" fill="#f7efe1"/><ellipse cx="28" cy="-86" rx="${7 + 2 * reaction * surprise}" ry="${8 + 3 * reaction * surprise}" fill="#f7efe1"/><circle cx="${-27 + gaze * .35}" cy="-85" r="4.5" fill="${ink}"/><circle cx="${28 + gaze * .35}" cy="-85" r="4.5" fill="${ink}"/>
@@ -69,17 +75,54 @@ function prop(scene: CartoonAnimation, time: number) {
   return `<g data-object="${kind}" transform="translate(${270 + 42 * progress} 690)"><path d="M-110 -74h220v142h-220z" fill="#d89a52" stroke="${ink}" stroke-width="10"/><text text-anchor="middle" y="8" font-size="22" font-weight="800" font-family="Arial,sans-serif" fill="${ink}">${short}</text></g>`;
 }
 
-export function editorialSvg(scene: CartoonAnimation, time: number, width = 540, height = 960, applyCamera = true, backgroundOnly = false) {
-  const bg = room(scene);
-  if (backgroundOnly) return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 540 960">${bg}</svg>`;
+function cartoonStage(scene: CartoonAnimation, time: number) {
+  const { entries } = set(scene);
+  const progress = ease((time - (scene.direccion?.ritmo.accion_s ?? .6)) / 1.2);
+  const figures = entries.map((row, index) => {
+    if (entries.length === 1) return figure(scene, row, time, 203, 413, 1.07);
+    return figure(scene, row, time, 110 + index * 320 / (entries.length - 1), 376, .76);
+  });
+  const object = prop(scene, time).replace(/<text\b[^>]*>[\s\S]*?<\/text>/gu, "");
+  let center = 270;
+  let baseline = 527;
+  let scale = .61;
+  if (entries.length === 1) {
+    center = 358;
+    baseline = 469;
+  }
+  if (!entries.length) {
+    baseline = 425;
+    scale = 1.04;
+  }
+  if (scene.cambio === "se_mueve") center += 62 * (progress - .5);
+  if (scene.cambio === "aparece") scale *= .2 + .8 * progress;
+  if (scene.cambio === "desaparece") scale *= 1 - .8 * progress;
+  return `${figures.join("")}<g transform="translate(${center} ${baseline}) scale(${scale}) translate(-270 -700)">${object}</g>`;
+}
+
+function localShadow(local: boolean) {
+  return local ? "" : `<path d="M0 948Q270 913 540 948v12H0z" fill="${ink}" opacity=".18"/>`;
+}
+
+function editorialStage(scene: CartoonAnimation, time: number) {
+  if (scene.arte === "caricatura") return cartoonStage(scene, time);
   const { entries, hero } = set(scene);
   const phoneActors = entries.filter(row => row.actor.movil && row !== hero);
   const duel = phoneActors.length >= 2 && hero;
+  return duel ? `${figure(scene, hero, time, 270, 645, 1.72)}${prop(scene, time)}${handheld(scene, phoneActors[0], time, "left")}${handheld(scene, phoneActors[1], time, "right")}` : `${entries.map((row, index) => figure(scene, row, time, entries.length === 1 ? 270 : 90 + index * 360 / Math.max(1, entries.length - 1), 690, entries.length > 3 ? .75 : entries.length > 1 ? 1.08 : 1.55)).join("")}${prop(scene, time)}`;
+}
+
+export function editorialSvg(scene: CartoonAnimation, time: number, width = 540, height = 960, applyCamera = true, backgroundOnly = false) {
+  const local = scene.arte === "caricatura";
+  let bg = room(scene);
+  if (local) bg = "";
+  if (backgroundOnly) return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 540 960">${bg}</svg>`;
   const camera = scene.direccion?.camara;
   const move = camera && camera.movimiento !== "fija" ? ease((time - camera.inicio_s) / Math.max(.2, camera.fin_s - camera.inicio_s)) : 0;
   const zoom = applyCamera && camera ? 1 + (camera.plano === "detalle" ? .08 : camera.plano === "medio" ? .03 : 0) + camera.intensidad * move : 1;
   const shift = applyCamera && camera?.movimiento === "panear" ? 25 * move : 0;
-  const stage = duel ? `${figure(scene, hero, time, 270, 645, 1.72)}${prop(scene, time)}${handheld(scene, phoneActors[0], time, "left")}${handheld(scene, phoneActors[1], time, "right")}` : `${entries.map((row, index) => figure(scene, row, time, entries.length === 1 ? 270 : 90 + index * 360 / Math.max(1, entries.length - 1), 690, entries.length > 3 ? .75 : entries.length > 1 ? 1.08 : 1.55)).join("")}${prop(scene, time)}`;
+  const stage = editorialStage(scene, time);
   const fade = scene.corte === "fundido" ? `<rect width="540" height="960" fill="${ink}" opacity="${1 - ease(time / .18)}"/>` : "";
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 540 960" role="img" aria-label="${xml(scene.accion)}"><g data-camera="${camera?.movimiento ?? "fija"}" transform="translate(${270 + shift} 480) scale(${zoom}) translate(-270 -480)">${bg}${stage}<path d="M0 948Q270 913 540 948v12H0z" fill="${ink}" opacity=".18"/></g>${fade}</svg>`;
+  const shadow = localShadow(local);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 540 960" role="img" aria-label="${xml(scene.accion)}"><g data-camera="${camera?.movimiento ?? "fija"}" transform="translate(${270 + shift} 480) scale(${zoom}) translate(-270 -480)">${bg}${stage}${shadow}</g>${fade}</svg>`;
 }

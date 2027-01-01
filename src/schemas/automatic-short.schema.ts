@@ -88,5 +88,5 @@ const directedDirection = z.object({ version: z.literal(1), personajes: z.array(
   });
 export const automaticShortResponse = z.object({ guion: shortPlanSchema, direccion: directedDirection, voz_principal:principalVoice.optional() }).strict();
 export const automaticShortProviderResponse = automaticShortResponse.required({voz_principal:true});
-export const cartoonAnimation = cartoonScene.extend({ personajes: z.array(cartoonCharacter), motor: z.enum(["three", "svg"]).optional(), arte: z.literal("editorial").optional() }).strict();
+export const cartoonAnimation = cartoonScene.extend({ personajes: z.array(cartoonCharacter), motor: z.enum(["three", "svg"]).optional(), arte: z.enum(["editorial", "caricatura"]).optional() }).strict();
 export type CartoonAnimation = z.output<typeof cartoonAnimation>;

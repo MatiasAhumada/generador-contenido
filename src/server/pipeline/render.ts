@@ -1,5 +1,6 @@
 import { editorialPlan } from "./editorial-assets";
 import { assertCastAssetEvidence, assertCastComposition } from "./cast-evidence";
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import puppeteer, { type Browser } from "puppeteer-core";
@@ -222,7 +223,14 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
   const scenes = parsed.success ? parsed.data : await composeScenes(context.project);
   if (!automaticShort(context.project.config)) assertCastComposition(context, scenes);
   const layered = ["capas", "hibrido", "automatico"].includes(String(stepParams(context.project, "assets").modo_visual));
-  if (editorial && scenes.some(scene=>!scene.clip||!scene.clip_duracion||scene.referencia_huella!==approved?.shots.find(s=>s.id===scene.id)?.frame.checksum))throw new StageFailure("EDITORIAL_CLIP_REQUIRED","Cada plano requiere un clip verificado del fotograma aprobado; no se exportan imágenes inmóviles.");
+  const local = approved?.local;
+  if (local && (scenes.length !== local.length || scenes.some((scene, index) => {
+    const expected = local[index];
+    return scene.id !== expected.id || scene.imagen !== expected.imagen || scene.checksum !== expected.checksum
+      || scene.t_in !== expected.t_in || scene.t_out !== expected.t_out || scene.clip
+      || !scene.animacion || visualHash({ animation: scene.animacion, checksum: scene.checksum }) !== expected.huella;
+  }))) throw new StageFailure("EDITORIAL_FRAME_CHANGED", "Recomponé los planos con las bases y la voz vigentes.");
+  if (editorial && !local && scenes.some(scene=>!scene.clip||!scene.clip_duracion||scene.referencia_huella!==approved?.shots.find(s=>s.id===scene.id)?.frame.checksum))throw new StageFailure("EDITORIAL_CLIP_REQUIRED","Cada plano requiere un clip verificado del fotograma aprobado; no se exportan imágenes inmóviles.");
   if (layered && !editorial && scenes.some((scene) => !scene.animacion)) throw new StageFailure("MOTION_PLAN_REQUIRED", "El montaje por capas necesita una acción válida en cada escena.");
   const motionChecks = [];
   const audio = await sourceAudio(context.project);
@@ -254,6 +262,13 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
       const name = `clip-${index}.mp4`;
       if (!scene.animacion && !scene.clip && page) await page.screenshot({ path: join(directory, frame), type: "png" });
       let backgroundVideo: string | undefined;
+      let backgroundImage: string | undefined;
+      if (local && scene.imagen) {
+        const background = await projectBlob({ ...context, signal }, scene.imagen);
+        if (createHash("sha256").update(background).digest("hex") !== scene.checksum) throw new StageFailure("EDITORIAL_FRAME_CHANGED", "La ilustración aprobada cambió.");
+        backgroundImage = `set-${index}.webp`;
+        await writeFile(join(directory, backgroundImage), background);
+      }
       if (scene.clip) { backgroundVideo = `external-${index}.mp4`; const source = await projectArtifact(context, scene.clip); await copyBlob(source.checksum, join(directory, backgroundVideo)); }
       const frames = Math.max(1, Math.round(scene.t_out * settings.fps) - Math.round(scene.t_in * settings.fps));
       renderedFrames += frames;
@@ -270,7 +285,7 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
           motionChecks.push({scene:scene.id,source:scene.clip,verified:"provider_clip",frames});
         }
         else if (three && scene.animacion) motionChecks.push(await renderThreeClip(cartoonAnimation.parse(scene.animacion), { directory, name, frames, fps: settings.fps, width: size.width, height: size.height, signal }));
-        else if (scene.animacion) await renderMotionClip(scene.animacion, "local", { directory, name, frames, fps: settings.fps, width: size.width, height: size.height, backgroundVideo, signal });
+        else if (scene.animacion) await renderMotionClip(scene.animacion, "local", { directory, name, frames, fps: settings.fps, width: size.width, height: size.height, backgroundVideo, backgroundImage, signal });
         else await clip({ name, frames, fps: settings.fps, size: format, from: frame, previous: previousEnd,
           still: Boolean(scene.cartela), transition: scene.transicion, movement: scene.movimiento }, directory, signal);
         await storeShot(key, join(directory, name));

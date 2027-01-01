@@ -121,7 +121,7 @@ function foregroundLayer(scene: CartoonAnimation) {
 }
 
 export function cartoonSvg(scene: CartoonAnimation, time: number, width = 540, height = 960, applyCamera = true, backgroundOnly = false) {
-  if (scene.arte === "editorial") return editorialSvg(scene, time, width, height, applyCamera, backgroundOnly);
+  if (scene.arte === "editorial" || scene.arte === "caricatura") return editorialSvg(scene, time, width, height, applyCamera, backgroundOnly);
   if (backgroundOnly) return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 540 960">${background(scene)}</svg>`;
   const rhythm = scene.direccion?.ritmo;
   const actionStart = rhythm?.accion_s ?? 1.4;

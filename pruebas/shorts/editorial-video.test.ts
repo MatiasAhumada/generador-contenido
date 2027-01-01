@@ -1,3 +1,4 @@
+import { testCartoonProduction } from "./cartoon-production";
 import { actSceneFrame, type SceneFrameTransport } from "@/server/services/editorial-scene-frames.service";
 import { editorialTimeline } from "@/server/pipeline/editorial-timeline";
 import { findProject } from "@/server/repository/project.repository";
@@ -30,7 +31,7 @@ import { draftArtifact } from "@/server/pipeline/artifacts";
 import { actEditorialFrame } from "@/server/services/editorial-frame.service";
 import { asJsonObject } from "@/server/domain/json";
 
-test("fotograma aprobado -> clips -> composición -> MP4 con voz existente; sin regenerar etapas previas",{timeout:240000},async()=>{
+test("fotograma aprobado -> clips -> composición -> MP4 con voz existente; sin regenerar etapas previas",{timeout:480000},async()=>{
  const suffix=randomBytes(6).toString("hex");const name=`delta_editorial_video_test_${suffix}`;
  const url=new URL(process.env.DATABASE_URL!);assert.ok(["localhost","127.0.0.1","[::1]"].includes(url.hostname));const adminUrl=new URL(url);adminUrl.pathname="/postgres";url.pathname=`/${name}`;
  const admin=new pg.Client({connectionString:adminUrl.href});await admin.connect();await admin.query(`CREATE DATABASE "${name}"`);
@@ -63,7 +64,7 @@ test("fotograma aprobado -> clips -> composición -> MP4 con voz existente; sin 
   assert.deepEqual(await db.stepState.findMany({where:{projectId:project.id,key:{in:["guion","voz","revision_audio"]}},select:{key:true,activeNumber:true}}),before);
   const assetsState=await db.stepState.findFirstOrThrow({where:{projectId:project.id,key:"assets"}});const assetScenes=asJsonObject(assetsState.outputs).escenas as {t_in:number;t_out:number;referencia_huella:string}[];assert.deepEqual(assetScenes.map(s=>[s.t_in,s.t_out]),timeline.scenes.map(s=>[s.t_in,s.t_out]));
   const detail=await getProject(studio.id,pid);assert.ok(detail.video.vista);const ops=await db.jobOperation.findMany({where:{job:{projectId:project.id},key:{startsWith:"editorial:"}}});assert.equal(ops.length,timeline.scenes.length);assert.ok(ops.every(op=>op.state==="completed"));
-  const files=await readdir(join(root,"exports"),{recursive:true});const mp4=files.find(f=>f.endsWith(".mp4"));assert.ok(mp4);const output=join(root,"editorial-fixture-30s.mp4");await copyFile(join(root,"exports",mp4),output);
+  const files=await readdir(join(root,"exports"),{recursive:true});const mp4=files.find(f=>f.endsWith(".mp4"));assert.ok(mp4);const output=join(root,"editorial-fixture.mp4");await copyFile(join(root,"exports",mp4),output);
   const probe=JSON.parse(execFileSync("ffprobe",["-v","error","-show_streams","-show_format","-of","json",output],{encoding:"utf8",windowsHide:true}));assert.ok(probe.streams.some((s:{codec_type:string})=>s.codec_type==="audio"));assert.equal(probe.streams[0].width,360);const duration = Number(probe.format.duration);
   assert.ok(Math.abs(duration - timeline.audio.duracion) < 0.2, "El MP4 debe conservar la duración de la voz medida");
   console.log(`APP_MP4_FIXTURE=${output}`);
@@ -88,5 +89,6 @@ test("fotograma aprobado -> clips -> composición -> MP4 con voz existente; sin 
   await hybridClip(context,plan.direction,second.motion,false,unknown,false,plate,second.prompt);assert.equal(submits,2);
   await closeJob(claim,new EditorialClipFailure("CLIP_PENDING","Sin ID confirmado; no se reenvía"));
 
+  await testCartoonProduction(studio.id, run);
  }finally{await getPrisma().$disconnect();await sql.end();assert.match(name,/^delta_editorial_video_test_[a-f0-9]{12}$/);await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);await admin.end();}
 });
