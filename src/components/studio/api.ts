@@ -75,7 +75,7 @@ export async function mutateApi<T>(method: "POST" | "PUT" | "PATCH" | "DELETE", 
   const csrf = await readApi("/api/csrf", csrfSchema);
   const headers: Record<string, string> = { "X-CSRF-Token": csrf.csrfToken };
   if (key) headers["Idempotency-Key"] = key;
-  const entry = await client.request<unknown>({ method, url, data, headers, timeout: url.endsWith("/animacion/prueba") ? 240_000 : url.endsWith("/voces/comparar") ? 140_000 : undefined }).catch(handleSession);
+  const entry = await client.request<unknown>({ method, url, data, headers, timeout: url.endsWith("/animacion/prueba") || url.endsWith("/editorial/escenas") ? 240_000 : url.endsWith("/voces/comparar") ? 140_000 : undefined }).catch(handleSession);
   return schema.parse(entry.data);
 }
 

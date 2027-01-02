@@ -84,5 +84,6 @@ export function useShortSetup() {
     setChoice(valid);
     try { localStorage.setItem("delta-short-model", JSON.stringify(valid)); } catch {}
   }
-  return { setup, loading, busy, error, choice, choose, refresh, act };
+  const ready = Boolean(setup?.listo && choice && !loading && !busy && !error);
+  return { ready, setup, loading, busy, error, choice, choose, refresh, act };
 }

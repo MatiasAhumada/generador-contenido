@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ShortProfile, ShortSummary } from "@/interfaces/short.interface";
+import type { ShortSummary } from "@/interfaces/short.interface";
+import { STORY_SECONDS } from "@/constants/story.constant";
+import type { VoiceChoice } from "@/types/composer.type";
 import type { GenerationChoice } from "@/interfaces/connection.interface";
 import { apiMessage, detailSchema, idPath, mutateApi, queuedSchema, readApi, type StudioDetail } from "@/components/studio/api";
 import { createdShortSchema, shortListSchema } from "@/components/studio/shorts-api";
+import { finishScenes } from "@/components/studio/automatic-scenes";
 import { isActive } from "./use-job";
 
 export function useShortStudio(initial: ShortSummary[], initialSelected?: string, initialNext: number | null = null) {
@@ -16,6 +19,9 @@ export function useShortStudio(initial: ShortSummary[], initialSelected?: string
   const [detailError, setDetailError] = useState("");
   const [loading, setLoading] = useState(Boolean(initialSelected ?? initial[0]?.id));
   const [revision, setRevision] = useState(0);
+  const [progress, setProgress] = useState("");
+  const [preparing, setPreparing] = useState(false);
+  const pending = useRef<{ project: string; job: string; rates: string[] } | null>(null);
   const lock = useRef(false);
   const removedIds = useRef(new Set<string>());
   const [nextPage, setNextPage] = useState(initialNext);
@@ -67,23 +73,32 @@ export function useShortStudio(initial: ShortSummary[], initialSelected?: string
   }
 
 
-  async function enqueue(id: string, mountOnly = false, storyPreview = false) {
+  async function enqueue(id: string, mountOnly = false, rates?: string[]) {
     let tanda = "video";
     let modo = "pendientes";
     if (mountOnly) { tanda = "montaje"; modo = "todo"; }
-    await mutateApi("POST", `/api/proyectos/${idPath(id)}/generar`, queuedSchema,
-      storyPreview ? { pasos: ["ingesta", "brief", "guion"], modo: "pendientes" } : { tanda, modo }, crypto.randomUUID());
+    const queued = await mutateApi("POST", `/api/proyectos/${idPath(id)}/generar`, queuedSchema,
+      rates ? { pasos: ["revision_audio"], modo: "pendientes" } : { tanda, modo }, crypto.randomUUID());
+    if (rates) {
+      pending.current = { project: id, job: queued.trabajo_id, rates };
+      setPreparing(true);
+    }
     await reload();
   }
 
-  async function create(idea: string, duration: ShortProfile["duration"], style: ShortProfile["style"], choice: GenerationChoice, voice?: { modo: "automatica" | "manual"; proveedor?: "openrouter"; modelo?: "elevenlabs/eleven-v4-turbo" | "elevenlabs/eleven-v4"; id?: string }) {
-    if (lock.current) return false;
+  async function create(idea: string, bases: 4 | 6, rates: string[], choice: GenerationChoice, voice: VoiceChoice) {
+    if (lock.current || pending.current) return false;
     lock.current = true; setBusy(true); setError("");
     try {
-      const created = await mutateApi("POST", "/api/shorts", createdShortSchema, { idea, duracion: duration, estilo: style, flujo_idea_v2: true, voz: voice ?? { modo: "automatica" }, ...choice });
+      const created = await mutateApi("POST", "/api/shorts", createdShortSchema, { idea, duracion: STORY_SECONDS, estilo: "comic", premium: { bases }, flujo_idea_v2: true, voz: voice, ...choice });
       removedIds.current.delete(created.proyecto.id);
-      await reload(); select(created.proyecto.id);
-      await enqueue(created.proyecto.id, false, style === "comic");
+      select(created.proyecto.id);
+      try {
+        await enqueue(created.proyecto.id, false, rates);
+      } catch (failure) {
+        setError(apiMessage(failure));
+        await reload();
+      }
       return true;
     } catch (failure) { setError(apiMessage(failure)); return false; }
     finally { lock.current = false; setBusy(false); }
@@ -98,6 +113,25 @@ export function useShortStudio(initial: ShortSummary[], initialSelected?: string
   }
 
   const refresh = useCallback(() => { void reload().then(reloadDetail).catch((failure: unknown) => setError(apiMessage(failure))); }, [reload, reloadDetail]);
+  useEffect(() => {
+    const task = pending.current;
+    if (!task) return;
+    const job = shorts.find(short => short.id === task.project)?.trabajo;
+    if (!job || job.id !== task.job || isActive(job)) return;
+    pending.current = null;
+    if (job.estado_interno !== "succeeded") { setPreparing(false); return; }
+    lock.current = true;
+    void finishScenes(task.project, task.rates, setProgress)
+      .then(setError)
+      .catch(failure => setError(apiMessage(failure)))
+      .finally(() => {
+        lock.current = false;
+        setPreparing(false);
+        setProgress("");
+        refresh();
+      });
+  }, [shorts, refresh]);
+
   async function more() {
     if (nextPage == null || paging.current) return;
     paging.current = true; setMorePending(true);
@@ -113,5 +147,5 @@ export function useShortStudio(initial: ShortSummary[], initialSelected?: string
     removedIds.current.add(id); setShorts(previous=>previous.filter(short=>short.id!==id));
     if(selectedId===id){setSelectedId(undefined);setDetail(undefined);setDetailError("");setLoading(false);const address=new URL(window.location.href);address.searchParams.delete("proyecto");window.history.replaceState(null,"",address);}
   }
-  return { remove, shorts, selected, select, detail, detailError, reloadDetail, busy, loading, error, create, retry, refresh, nextPage, morePending, more };
+  return { progress, remove, shorts, selected, select, detail, detailError, reloadDetail, busy: busy || preparing, loading, error, create, retry, refresh, nextPage, morePending, more };
 }

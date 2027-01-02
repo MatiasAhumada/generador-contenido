@@ -16,6 +16,10 @@ export function providerMode() {
   return chosen.data;
 }
 
+export function fixtureAudio() {
+  return z.enum(["silence", "pulse"]).default("silence").parse(process.env.STUDIO_FIXTURE_AUDIO);
+}
+
 export function workerConfig() {
   const values = workerSchema.parse({
     leaseMs: process.env.STUDIO_LEASE_MS, heartbeatMs: process.env.STUDIO_HEARTBEAT_MS,
