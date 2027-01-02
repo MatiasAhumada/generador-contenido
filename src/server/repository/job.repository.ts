@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ACTIVE_STATES, MAX_ATTEMPTS, QUEUE_LOCK, SIGNAL_FOR_MESSAGES, SSE_BATCH_SIZE } from "@/constants/jobs.constant";
+import { ACTIVE_STATES, MAX_RUNNING_JOBS, MAX_ATTEMPTS, QUEUE_LOCK, SIGNAL_FOR_MESSAGES, SSE_BATCH_SIZE } from "@/constants/jobs.constant";
 import type { Job, Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/prisma";
 import { asJsonObject, type JsonObject } from "@/server/domain/json";
@@ -129,10 +129,12 @@ export async function claimJob(leaseMs: number): Promise<JobClaim | null> {
     const selected = await database.$queryRaw<{ id: string }[]>`
       SELECT candidate."id" FROM "Job" candidate
       WHERE candidate."state" = 'queued' AND candidate."availableAt" <= clock_timestamp()
+        AND (SELECT count(*) FROM "Job" WHERE "state" = 'running') < ${MAX_RUNNING_JOBS}
         AND NOT EXISTS (
           SELECT 1 FROM "Job" active WHERE active."state" = 'running'
           AND ((candidate."usesVoice" AND active."usesVoice") OR (candidate."usesCodex" AND active."usesCodex")
-            OR (candidate."usesImage" AND active."usesImage") OR (candidate."usesRender" AND active."usesRender"))
+            OR (candidate."usesImage" AND active."usesImage") OR ((candidate."usesRender" OR 'render' = ANY(candidate."steps"))
+              AND (active."usesRender" OR 'render' = ANY(active."steps"))))
         )
       ORDER BY candidate."availableAt", candidate."createdAt", candidate."id"
       FOR UPDATE OF candidate SKIP LOCKED LIMIT 1`;

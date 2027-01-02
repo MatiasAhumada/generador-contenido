@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { SSE_HEARTBEAT_MS, SSE_POLL_MS } from "@/constants/jobs.constant";
 import { authenticatedStudio } from "@/server/services/access.service";
+import { asJsonObject } from "@/server/domain/json";
 import { jobInfo } from "@/server/services/job.service";
 import { jobEvents } from "@/server/repository/job.repository";
 
@@ -65,9 +66,11 @@ export function streamEvents(
 }
 
 export async function jobStream(request: Request, studioId: string, id: string): Promise<Response> {
-  await jobInfo(studioId, id);
+  const initial = await jobInfo(studioId, id);
   const uri = new URL(request.url);
   let cursor = lastEvent.parse(request.headers.get("last-event-id") ?? uri.searchParams.get("desde") ?? "0");
+  const resumed = lastEvent.safeParse(asJsonObject(initial.payload).resumeAfter);
+  if (resumed.success) cursor = Math.max(cursor, resumed.data);
   return streamEvents(request, studioId, async () => {
     const rows = await jobEvents(studioId, id, cursor);
     if (rows.length) {

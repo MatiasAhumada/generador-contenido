@@ -1,5 +1,7 @@
 export const QUEUE_LOCK = "delta-ai-studio-jobs-v1";
 export const ACTIVE_STATES = ["queued", "running"] as const;
+export const MAX_RUNNING_JOBS = 4;
+export const BUDGET_STOPS = ["DAILY_BUDGET_EXCEEDED", "SHORT_BUDGET_EXCEEDED"];
 export const MAX_ATTEMPTS = 3;
 export const DEFAULT_LEASE_MS = 30_000;
 export const DEFAULT_HEARTBEAT_MS = 5_000;

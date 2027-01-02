@@ -1,3 +1,4 @@
+import { stageRevision } from "@/server/worker/revision";
 import { reviewPolicy } from "@/constants/final-review.constant";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
@@ -18,6 +19,17 @@ export async function loadGeneration(claim: JobClaim) {
   return withLease(claim, async (database, job) => {
     const project = await findProject(job.studioId, job.projectKey, database);
     if (!project || project.id !== job.projectId) throw new StageFailure("PROJECT_NOT_FOUND", "El proyecto ya no existe.");
+    const payload = asJsonObject(job.payload);
+    const revision = stageRevision(project, job);
+    if (payload.stageCursor === job.cursor && payload.stageRevision !== revision) {
+      throw new StageFailure("STAGE_CHANGED", "Las entradas de esta etapa cambiaron.");
+    }
+    if (payload.stageCursor !== job.cursor) {
+      const updated = await database.job.update({ where: { id: job.id }, data: {
+        payload: { ...payload, stageCursor: job.cursor, stageRevision: revision, stageStart: Date.now() },
+      } });
+      return { job: updated, project };
+    }
     return { job, project };
   });
 }
@@ -59,6 +71,10 @@ export async function publishStage(claim: JobClaim, step: VerticalStep, result: 
     if (job.steps[job.cursor] !== step) throw new StageFailure("STAGE_CHANGED", "El progreso del trabajo cambió.");
     const project = await findProject(job.studioId, job.projectKey, database);
     if (!project || project.id !== job.projectId) throw new StageFailure("PROJECT_NOT_FOUND", "El proyecto ya no existe.");
+    const payload = asJsonObject(job.payload);
+    if (payload.stageCursor === job.cursor && payload.stageRevision !== stageRevision(project, job)) {
+      throw new StageFailure("STAGE_CHANGED", "Las entradas de esta etapa cambiaron.");
+    }
     const isEphemeral = ["preview", "voice-design", "style-guide", "catalog-design", "moodboard", "visual-proposal", "cast-frame"].includes(job.kind);
     let versionNumber: number | null = null;
     let output = result.outputs;
@@ -139,6 +155,7 @@ export async function publishStage(claim: JobClaim, step: VerticalStep, result: 
     const cursor = job.cursor + 1;
     await requireLease(database, claim);
     const projected = asJsonObject(publicProjectJson(output, job.projectKey, newPaths));
+    const checkpoint = { version: versionNumber, huella: asJsonObject(job.payload).stageRevision ?? null };
     const resultView: JsonObject = { ...projected, paso: step, version: versionNumber };
     if (!isEphemeral) {
       for (const name of ["bloques", "palabras", "guion", "brief", "secciones", "comentarios", "escenas"] as const) {
@@ -150,7 +167,7 @@ export async function publishStage(claim: JobClaim, step: VerticalStep, result: 
         cursor, phase: step, state: "review", progress: 10_000, endedAt: new Date(),
         leaseId: null, leaseUntil: null, heartbeatAt: null, result: resultView,
         errorCode: "FINAL_REVIEW", message: reviewPolicy.message,
-      }, { evento: "revision_final", version: versionNumber });
+      }, { evento: "revision_final", ...checkpoint });
       return;
     }
     if (cursor === job.steps.length) {
@@ -169,13 +186,13 @@ export async function publishStage(claim: JobClaim, step: VerticalStep, result: 
       await appendEvent(database, job, "fin", {
         cursor, phase: step, state: "succeeded", progress: 10_000, endedAt: new Date(),
         leaseId: null, leaseUntil: null, heartbeatAt: null, result: resultView, message: SIGNAL_FOR_MESSAGES.succeeded,
-      }, { evento: "paso_publicado", version: versionNumber });
+      }, { evento: "paso_publicado", ...checkpoint });
       return;
     }
     await appendEvent(database, job, "progreso", {
       cursor, phase: step, progress: Math.max(job.progress, Math.floor(10_000 * cursor / job.steps.length)),
       result: resultView, message: `${step} listo`,
-    }, { evento: "paso_publicado", version: versionNumber });
+    }, { evento: "paso_publicado", ...checkpoint });
   });
   await cleanupRemoteMediaCopies(result.files.filter((file) => file.remoteKey).map((file) => file.checksum));
 }

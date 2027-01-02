@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink, utimes } from "node:fs/promises";
+import { copyFile, readFile, writeFile, lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { z } from "zod";
@@ -8,7 +8,7 @@ import { hashFile } from "./media";
 export const exportId = z.string().regex(/^[0-9a-f]{32}$/);
 const workName = /^work-[a-zA-Z0-9]{6}$/;
 const clipDigest = z.string().regex(/^[a-f0-9]{64}$/);
-const clipName = /^shot-[a-f0-9]{64}\.clip$/;
+const clipName = /^shot-[a-f0-9]{64}\.clip(?:\.json)?$/;
 const missing = z.object({ code: z.literal("ENOENT") });
 const oneDay = 24 * 60 * 60_000;
 export type ExportUsage = { totalBytes: number; intermediateBytes: number; exportBytes: number };
@@ -63,24 +63,37 @@ function clipPath(digest: string) {
   return join(exportRoot(), `shot-${clipDigest.parse(digest)}.clip`);
 }
 
+const shotManifest = z.object({ checksum: clipDigest, evidence: z.json() });
+
 export async function reuseShot(digest: string, local: string) {
   const candidate = clipPath(digest);
   try {
+    const manifest = shotManifest.parse(JSON.parse(await readFile(candidate + ".json", "utf8")));
     await copyFile(candidate, local);
+    const file = await hashFile(local);
+    if (!file.bytes || file.checksum !== manifest.checksum) {
+      await unlink(local);
+      return null;
+    }
     const now = new Date();
-    await utimes(candidate, now, now).catch(() => {});
-    return true;
+    await Promise.all([candidate, candidate + ".json"].map(path => utimes(path, now, now)));
+    return manifest;
   } catch (error) {
-    if (missing.safeParse(error).success) return false;
+    if (missing.safeParse(error).success || error instanceof SyntaxError || error instanceof z.ZodError) return null;
     throw error;
   }
 }
 
-export async function storeShot(digest: string, local: string) {
-  try { await link(local, clipPath(digest)); }
-  catch (error) {
-    if (!z.object({ code: z.literal("EEXIST") }).safeParse(error).success) throw error;
-  }
+export async function storeShot(digest: string, local: string, evidence: unknown) {
+  const candidate = clipPath(digest);
+  const file = await hashFile(local);
+  if (!file.bytes) throw new Error("El plano está vacío.");
+  const manifest = shotManifest.parse({ checksum: file.checksum, evidence });
+  const temporary = local + ".cache";
+  await copyFile(local, temporary);
+  await writeFile(temporary + ".json", JSON.stringify(manifest));
+  await rename(temporary, candidate);
+  await rename(temporary + ".json", candidate + ".json");
 }
 
 export async function cleanRenderOrphans(exists: (id: string) => Promise<boolean>) {

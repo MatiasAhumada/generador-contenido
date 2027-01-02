@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Job } from "@/generated/prisma/client";
 import { jsonObjectSchema } from "@/server/domain/json";
 import { presetIdSchema, slugSchema } from "@/server/domain/project-input";
-import { JOB_STATES_ES, MAX_REQUEST_ID } from "@/constants/jobs.constant";
+import { BUDGET_STOPS, JOB_STATES_ES, MAX_REQUEST_ID } from "@/constants/jobs.constant";
 import { stepKeySchema } from "@/constants/pipeline.constant";
 export const verticalStep = stepKeySchema;
 export const VERTICAL_STEPS = verticalStep.options;
@@ -94,6 +94,7 @@ export function viewJob(job: Job) {
     mensaje: job.message, publico: job.message, resultado: job.result, error: job.errorCode,
     inicio: (job.startedAt ?? job.createdAt).getTime() / 1000,
     fin: job.endedAt && job.endedAt.getTime() / 1000, cancelar: Boolean(job.cancelAt),
+    pausado_por_presupuesto: job.state === "failed" && BUDGET_STOPS.includes(job.errorCode ?? ""),
     requiere_revision: job.state === "review", intento: job.attempt, simulado: payload.providerMode === "fixture",
   };
 }

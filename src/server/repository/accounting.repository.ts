@@ -159,8 +159,8 @@ export async function finishCostOperation(claim: JobClaim, key: string, output: 
   });
 }
 
-export async function completedReceipt(projectId: string, key: string) {
-  const previous = await getPrisma().jobOperation.findFirst({ where: { key, state: "completed", job: { projectId } },
+export async function completedReceipt(studioId: string, projectId: string, key: string, simulated: boolean) {
+  const previous = await getPrisma().jobOperation.findFirst({ where: { key, simulated, state: "completed", job: { studioId, projectId } },
     select: { receipt: true }, orderBy: { createdAt: "desc" } });
   if (!previous) return null;
   if (!previous.receipt) throw new StageFailure("PROVIDER_RESULT_UNAVAILABLE", "El proveedor confirmó el consumo, pero no hay un resultado guardado para reutilizar.");

@@ -1,6 +1,29 @@
+import type { Job } from "@/generated/prisma/client";
+import type { ProjectDetails } from "@/server/repository/project.repository";
+import { verticalStep } from "@/server/domain/job";
+import { pipelineSignatures } from "@/server/domain/pipeline";
+import { signedProjectSteps } from "@/server/domain/project-view";
+import { canonicalJson } from "@/server/domain/legacy-json";
+import { asJsonObject } from "@/server/domain/json";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+
+export function stageRevision(project: ProjectDetails, job: Job): string {
+  const step = verticalStep.parse(job.steps[job.cursor]);
+  const signed = signedProjectSteps(project.steps);
+  const graph = pipelineSignatures(signed);
+  const config = asJsonObject(project.config);
+  delete config.preparacion_visual;
+  delete config.direccion_elenco;
+  const inputs = {
+    studio: job.studioId, project: project.id, command: job.inputHash, mode: asJsonObject(job.payload).providerMode, step,
+    active: signed.get(step)?.active ?? null, signature: graph.step(step),
+    config,
+    ...(step === "render" && { audioReview: signed.get("revision_audio")?.active ?? null }),
+  };
+  return createHash("sha256").update(canonicalJson(inputs)).digest("hex");
+}
 
 // Read source bytes rather than transpiler caches before taking another job.
 const roots = ["src/server", "src/schemas", "src/constants", "src/lib"];

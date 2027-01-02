@@ -156,6 +156,11 @@ export async function removeBlob(checksum: string): Promise<void> {
   });
 }
 
+export async function verifyBlob(checksum: string): Promise<boolean> {
+  const file = await hashFile(objectPath(mediaRoot(), checksum));
+  return file.checksum === checksum;
+}
+
 export function copyBlob(checksum: string, destination: string): Promise<void> {
   return copyFile(objectPath(mediaRoot(), checksum), destination);
 }

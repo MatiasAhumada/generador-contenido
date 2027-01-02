@@ -8,6 +8,7 @@ const codePattern = /^[A-Z][A-Z0-9_]{1,79}$/;
 const codes = z.object({ code: z.string().regex(codePattern).optional(), status: z.number().int().min(100).max(599).optional(), exitCode: z.number().int().nullable().optional() });
 const messages: Record<string, string> = {
   EDITORIAL_SCENE_FRAME_REQUIRED: "Falta una base individual vigente y revisada para algún plano. Abrí Una base por plano; no se anima la lámina histórica ni imágenes con collage o subtítulos incrustados.",
+  DAILY_BUDGET_EXCEEDED: "Trabajo pausado hasta disponer de saldo diario (UTC).",
   SHORT_BUDGET_EXCEEDED: "Las operaciones pendientes superarían el límite acumulado vigente de esta tarjeta. Revisá Cotizar corrección completa. Se conservan costos y reservas inciertas.",
   CLIP_CAPABILITY_BLOCKED: "Los fotogramas están guardados. Falta soporte del modelo de video; abrí Imágenes → Producción híbrida para ver la condición y reanudar clips o elegir gráficos explícitamente.",
   CLIP_PENDING: "Los fotogramas están guardados y el clip no está confirmado. Abrí Imágenes → Producción híbrida para reanudar; no se repiten imágenes ni solicitudes inciertas.",

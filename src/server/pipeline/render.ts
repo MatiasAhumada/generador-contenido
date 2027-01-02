@@ -13,7 +13,7 @@ import type { StageResult } from "@/server/domain/job";
 import { asJsonObject } from "@/server/domain/json";
 import { graphicsOptions, renderOptions, type renderSettings, type Composition } from "@/server/domain/visual";
 import { StageFailure } from "@/server/errors/job-errors";
-import { copyBlob } from "@/server/storage/media";
+import { copyBlob, hashFile, verifyBlob } from "@/server/storage/media";
 import { dropRenderDirectory, makeRenderDirectory, reuseShot, stashExport, storeShot } from "@/server/storage/exports";
 import { draftArtifact, jsonDraft } from "./artifacts";
 import { closingHtml, sceneHtml } from "./compositor";
@@ -214,7 +214,23 @@ export async function makeCallouts(context: StageContext): Promise<StageResult> 
     units: scenes.map((scene) => ({ key: scene.id, outputs: asJsonObject(scene) })) };
 }
 
+async function verifyRenderInputs(context: StageContext) {
+  const voice = context.project.steps.find(step => step.key === "voz");
+  if (!voice?.activeNumber) return;
+  const base = `pasos/voz/v${voice.activeNumber}/`;
+  for (const name of ["narracion.wav", "palabras.json"]) {
+    const path = base + name;
+    if (name === "palabras.json" && !context.project.files.some(file => file.path === path)
+        && spendingMode(context.project.config) !== "local") continue;
+    const artifact = await projectArtifact(context, path);
+    if (!await verifyBlob(artifact.checksum)) {
+      throw new StageFailure("MISSING_STAGE_FILE", "La narración guardada no coincide con la versión activa.");
+    }
+  }
+}
+
 export async function renderVideo(context: StageContext): Promise<StageResult> {
+  if (context.job.attempt > 1) await verifyRenderInputs(context);
   const editorial=asJsonObject(context.project.config).editorial_fotograma_v1===true;
   const approved=editorial?await editorialPlan(context):null;
   if(approved&&(stepOutputs(context.project,"assets").fotogramas_aprobados!==approved.frameHash||stepOutputs(context.project,"assets").timeline!==approved.signature))throw new StageFailure("EDITORIAL_CLIP_REQUIRED","Los clips o sus tiempos no corresponden a la voz y bases individuales vigentes. Reanudá Imágenes sin regenerar la voz.");
@@ -286,16 +302,21 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
         backgroundImage = `set-${index}.webp`;
         await writeFile(join(directory, backgroundImage), background);
       }
-      if (scene.clip) { backgroundVideo = `external-${index}.mp4`; const source = await projectArtifact(context, scene.clip); await copyBlob(source.checksum, join(directory, backgroundVideo)); }
+      let sourceHash: string | null = null;
+      if (scene.clip) { backgroundVideo = `external-${index}.mp4`; const source = await projectArtifact(context, scene.clip); sourceHash = source.checksum; await copyBlob(source.checksum, join(directory, backgroundVideo)); }
       const frames = Math.max(1, Math.round(scene.t_out * settings.fps) - Math.round(scene.t_in * settings.fps));
       renderedFrames += frames;
-      const visual = visualHash({ animation: scene.animacion ?? null, clip: scene.clip ?? null, engine: 3, image: scene.checksum ?? scene.huella, card: scene.cartela ?? null, label: scene.rotulo, palette: graphics.paleta });
-      const key = visualHash({ project: context.project.id, encoding: editorial ? 4 : 2, visual, movement: scene.movimiento ?? null, frames, fps: settings.fps, format,
+      const visual = visualHash({ animation: scene.animacion ?? null, clip: sourceHash, seconds: scene.clip_duracion ?? null, engine: 4, image: scene.checksum ?? scene.huella, card: scene.cartela ?? null, label: scene.rotulo, palette: graphics.paleta });
+      const key = visualHash({ studio: context.job.studioId, mode: context.payload.providerMode, project: context.project.id, encoding: editorial ? 4 : 2, visual, movement: scene.movimiento ?? null, frames, fps: settings.fps, format,
         transition: scene.transicion, previous: scene.transicion === "corte" || scene.transicion === "negro" ? null : previousVisual });
       if (scene.animacion && !("motor" in scene.animacion && scene.animacion.motor === "three")) motionChecks.push(await verifySceneMotion(scene.animacion, "local"));
       const three = scene.animacion && "motor" in scene.animacion && scene.animacion.motor === "three";
-      if (!three && await reuseShot(key, join(directory, name))) reused++;
-      else {
+      const cached = await reuseShot(key, join(directory, name));
+      if (cached) {
+        reused++;
+        if (cached.evidence) motionChecks.push(cached.evidence);
+      } else {
+        const before = motionChecks.length;
         if(editorial&&backgroundVideo) {
           const duration=frames/settings.fps;
           await ffmpeg(["-i",backgroundVideo,"-vf",`setpts=${duration/(scene.clip_duracion??5)}*(PTS-STARTPTS),scale=${size.width}:${size.height}:force_original_aspect_ratio=increase,crop=${size.width}:${size.height},fps=${settings.fps}`,"-frames:v",String(frames),"-an","-c:v","libx264","-pix_fmt","yuv420p",name],directory,signal);
@@ -305,11 +326,12 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
         else if (scene.animacion) await renderMotionClip(scene.animacion, "local", { directory, name, frames, fps: settings.fps, width: size.width, height: size.height, backgroundVideo, backgroundImage, signal });
         else await clip({ name, frames, fps: settings.fps, size: format, from: frame, previous: previousEnd,
           still: Boolean(scene.cartela), transition: scene.transicion, movement: scene.movimiento }, directory, signal);
-        await storeShot(key, join(directory, name));
+        signal.throwIfAborted();
+        await storeShot(key, join(directory, name), motionChecks[before] ?? null);
       }
       previousEnd = `last-${index}.png`;
       await ffmpeg(["-sseof", "-0.05", "-i", name, "-frames:v", "1", previousEnd], directory, signal);
-      previousVisual = visual;
+      previousVisual = (await hashFile(join(directory, previousEnd))).checksum;
       clips.push(name);
     }
     let tailDuration = 3;

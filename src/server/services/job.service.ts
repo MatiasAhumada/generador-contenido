@@ -1,3 +1,4 @@
+import { jobProgress, resumeBudgetJob } from "@/server/repository/job-progress.repository";
 import { narrationCharacters, spendingSignature, spendingMode } from "@/server/domain/production-spending";
 import { fixtureVoiceRates } from "@/constants/production-cost.constant";
 import { resolveAutomaticVoice } from "@/server/domain/automatic-voice-choice";
@@ -322,6 +323,12 @@ export async function enqueueJob(studioId: string, command: Command, dedupeKey?:
     });
     return { ...queuedResponse(job), plan: plan.summary };
   });
+}
+export async function readJobProgress(studioId: string, id: string) {
+  return await jobProgress(studioId, id) ?? notFound();
+}
+export async function resumeJob(studioId: string, id: string) {
+  return await resumeBudgetJob(studioId, id) ?? notFound();
 }
 export async function jobInfo(studioId: string, id: string) {
   const job = await getStudioJob(studioId, id);

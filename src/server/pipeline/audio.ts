@@ -120,7 +120,7 @@ export async function renderSection(id: string, blocks: ScriptBlock[], context: 
   const operation = `voice:${id}:${createHash("sha256").update(JSON.stringify({ text, proveedor: context.voice.proveedor, modelo: selection.model, voz: selection.id, velocidad: context.slotSeconds ? "normal" : context.voice.velocidad, idioma: context.voice.idioma })).digest("hex")}`;
   const previousJobReceipt = await jobReceipt(context.claim.id, id);
   if (previousJobReceipt) return restoreSection(id, ids, previousJobReceipt);
-  const previousReceipt = await completedReceipt(context.projectId, operation);
+  const previousReceipt = await completedReceipt(context.claim.studioId, context.projectId, operation, context.fixture);
   if (previousReceipt) return restoreSection(id, ids, previousReceipt);
   if (!context.fixture && context.voice.proveedor !== "openrouter") throw new ProviderRejected("OPENROUTER_VOICE_REQUIRED", "Elegí una voz de OpenRouter antes de regenerar el audio histórico.");
   const reservation = await reserveOperation(context.claim, operation, context.voice.proveedor === "openrouter" ? requirePrice(context.rate) : CARTESIA_REFERENCE_USD_PER_CHARACTER, characters, context.fixture, selection.model, context.voice.proveedor);

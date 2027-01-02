@@ -75,7 +75,7 @@ async function generateShot(context: StageContext, name: string, unit: string, h
   const aspect = projectFormat(context.project) === "horizontal" ? "16:9" : "9:16";
   const operation = `image:${hash}`;
   const studio = context.claim.studioId;
-  const previousReceipt = await completedReceipt(context.project.id, operation);
+  const previousReceipt = await completedReceipt(studio, context.project.id, operation, context.payload.providerMode === "fixture");
   const remembered = imageReceipt.safeParse(previousReceipt);
   let data: Buffer;
   let saved: ArtifactDraft;
