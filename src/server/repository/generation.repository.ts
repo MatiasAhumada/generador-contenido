@@ -1,3 +1,4 @@
+import { reviewPolicy } from "@/constants/final-review.constant";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { SIGNAL_FOR_MESSAGES } from "@/constants/jobs.constant";
@@ -109,8 +110,10 @@ export async function publishStage(claim: JobClaim, step: VerticalStep, result: 
       output = outputLinks(output, result.files, base);
       if (result.export) {
         const expires = await registerExport(database, project.id, version, result.export);
-        const url = `/api/proyectos/${encodeURIComponent(job.projectKey)}/exportacion/${result.export.id}`;
-        output = { ...output, exportacion: result.export.id, vista: url, descarga: `${url}?descargar=true`, vence: expires.toISOString() };
+        if (!output.requiere_revision) {
+          const url = `/api/proyectos/${encodeURIComponent(job.projectKey)}/exportacion/${result.export.id}`;
+          output = { ...output, exportacion: result.export.id, vista: url, descarga: `${url}?descargar=true`, vence: expires.toISOString() };
+        }
       }
       const row = await database.stepVersion.create({ data: {
         stepId: state.id, number: version, signature: signatures.step(step), ownSignature: signatures.step(step, false),
@@ -141,6 +144,14 @@ export async function publishStage(claim: JobClaim, step: VerticalStep, result: 
       for (const name of ["bloques", "palabras", "guion", "brief", "secciones", "comentarios", "escenas"] as const) {
         if (Array.isArray(projected[name]) || name === "brief") delete resultView[name];
       }
+    }
+    if (step === "render" && output.requiere_revision) {
+      await appendEvent(database, job, "fin", {
+        cursor, phase: step, state: "review", progress: 10_000, endedAt: new Date(),
+        leaseId: null, leaseUntil: null, heartbeatAt: null, result: resultView,
+        errorCode: "FINAL_REVIEW", message: reviewPolicy.message,
+      }, { evento: "revision_final", version: versionNumber });
+      return;
     }
     if (cursor === job.steps.length) {
       const counters = jobPayload.parse(job.payload).visual;

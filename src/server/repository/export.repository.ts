@@ -21,7 +21,8 @@ export async function getActiveExport(studioId: string, project: string, id: str
       FROM "Export" e JOIN "Project" p ON e."projectId" = p."id"
       JOIN "StepState" s ON s."projectId" = p."id" AND s."key" = 'render'
       JOIN "StepVersion" v ON v."stepId" = s."id" AND v."number" = e."version"
-      WHERE e."id" = ${id} AND p."studioId" = ${studioId} AND p."slot" = ${activeSlot(project)}
+      WHERE v."outputs"->>'requiere_revision' IS DISTINCT FROM 'true'
+        AND e."id" = ${id} AND p."studioId" = ${studioId} AND p."slot" = ${activeSlot(project)}
       ${download ? Prisma.sql`FOR SHARE OF s, e` : Prisma.empty}`;
     if (!row) return { state: "missing" } as const;
     if (!row.valid) return { state: "expired" } as const;

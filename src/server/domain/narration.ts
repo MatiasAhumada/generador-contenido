@@ -61,6 +61,7 @@ export function requireLocalTiming(raw: unknown) {
   if (end < localDuration.min || end > localDuration.max || duracion < end || duracion > localDuration.max || bloques[0].t_out > 2) {
     throw new StageFailure("EDITORIAL_DURATION", `Cierre medido en ${end} s. Ajustá el guion y regrabá para llegar a ${localDuration.min}–${localDuration.max} s sin cortar ni rellenar. Gancho de hasta 2 s.`);
   }
+  return end;
 }
 
 function invalidTiming(): never {

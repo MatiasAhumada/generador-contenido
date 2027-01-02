@@ -45,7 +45,7 @@ test("fotograma aprobado -> clips -> composición -> MP4 con voz existente; sin 
   const created=await createShort(studio.id,{idea:"Una vecina descubre el misterio de la pantalla del ascensor",duracion:30,estilo:"comic",flujo_idea_v2:true});const pid=created.proyecto.id;
   await editStep(studio.id,pid,"render",{params:{ancho:360,alto:640,fps:12}});
   const settings={leaseMs:600000,heartbeatMs:5000,pollMs:1000,fixtureDelayMs:0};
-  async function run(id:string){const claim=await claimJob(settings.leaseMs);assert.ok(claim);assert.equal(claim.id,id);await executeJob(claim,settings,new AbortController().signal);const job=await db.job.findUniqueOrThrow({where:{id}});assert.equal(job.state,"succeeded",job.state);return job;}
+  async function run(id:string, expected = "succeeded"){const claim=await claimJob(settings.leaseMs);assert.ok(claim);assert.equal(claim.id,id);await executeJob(claim,settings,new AbortController().signal);const job=await db.job.findUniqueOrThrow({where:{id}});assert.equal(job.state,expected,job.state);return job;}
   const voice=await enqueueJob(studio.id,createJobInput.parse({proyecto:pid,tipo:"pipeline",opciones:{selected:["revision_audio"],mode:"pendientes"}}));await run(voice.trabajo_id);
   const project=await db.project.findFirstOrThrow({where:{studioId:studio.id,publicId:pid}});
   const before=await db.stepState.findMany({where:{projectId:project.id,key:{in:["guion","voz","revision_audio"]}},select:{key:true,activeNumber:true}});

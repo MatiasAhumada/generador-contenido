@@ -1,3 +1,7 @@
+import { deliverySize, reviewPolicy } from "@/constants/final-review.constant";
+import { requireLocalTiming } from "@/server/domain/narration";
+import { spendingMode } from "@/server/domain/production-spending";
+import { codexReviewer, muxExport, reviewedExport } from "./final-review";
 import { editorialPlan } from "./editorial-assets";
 import { assertCastAssetEvidence, assertCastComposition } from "./cast-evidence";
 import { createHash } from "node:crypto";
@@ -217,7 +221,11 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
   if (!automaticShort(context.project.config)) await assertCastAssetEvidence(context);
   const options = stepParams(context.project, "render");
   const settings = renderOptions(options);
-  const size = videoSize(context, settings);
+  const profile = asJsonObject(asJsonObject(context.project.config).shorts ?? {});
+  const mode = spendingMode(context.project.config);
+  const inspect = mode === "local" || profile.modalidad === "premium";
+  let size = videoSize(context, settings);
+  if (inspect) size = deliverySize;
   const graphics = graphicsOptions.parse(stepParams(context.project, "callouts"));
   const parsed = storedCompositions(context.project);
   const scenes = parsed.success ? parsed.data : await composeScenes(context.project);
@@ -234,7 +242,16 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
   if (layered && !editorial && scenes.some((scene) => !scene.animacion)) throw new StageFailure("MOTION_PLAN_REQUIRED", "El montaje por capas necesita una acción válida en cada escena.");
   const motionChecks = [];
   const audio = await sourceAudio(context.project);
-  const subtitlesFile = subtitles(scenes, size, graphics, asJsonObject(context.project.config).historias_animadas === true);
+  let target = audio.duracion;
+  if (mode === "local") {
+    target = requireLocalTiming(audio);
+    scenes[scenes.length - 1].t_out = target;
+  }
+  const story = asJsonObject(context.project.config).historias_animadas === true;
+  const captions = (corrected: boolean) => {
+    if (corrected) return subtitles(scenes, size, { ...graphics, subtitulo_tam: reviewPolicy.correctedFont }, story).text;
+    return subtitles(scenes, size, graphics, story).text;
+  };
   const directory = await makeRenderDirectory();
   const signal = AbortSignal.any([context.signal, AbortSignal.timeout(RENDER_TIMEOUT_MS)]);
   let browser: Browser | null = null;
@@ -297,7 +314,7 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
     }
     let tailDuration = 3;
     if (settings.cierre) tailDuration = 1.5;
-    if (shortProfile(context.project.config)) tailDuration = 0;
+    if (inspect || shortProfile(context.project.config)) tailDuration = 0;
     if (settings.cierre) {
       const logo = await readFile(join(process.cwd(), "public", "studio-media", "delta.png"));
       await page?.setContent(closingHtml(logo), { waitUntil: "load" });
@@ -316,19 +333,28 @@ export async function renderVideo(context: StageContext): Promise<StageResult> {
     }
     await context.update(0.90, "Mezclando audio y subtítulos");
     await writeFile(join(directory, "clips.txt"), clips.map((name) => `file '${name}'`).join("\n"));
-    await writeFile(join(directory, "subtitulos.ass"), subtitlesFile.text);
-    const duration = Math.max(renderedFrames + tailFrames, Math.ceil(audio.duracion * settings.fps)) / settings.fps;
+    let duration = Math.max(renderedFrames + tailFrames, Math.ceil(audio.duracion * settings.fps)) / settings.fps;
+    if (inspect) duration = target;
     const mixed = await mixAudio(context, settings, directory, duration);
-    const videoFilter = subtitlesFile.lines.length ? "[0:v]ass=subtitulos.ass[v]" : "[0:v]null[v]";
-    await ffmpeg(["-f", "concat", "-safe", "1", "-i", "clips.txt", ...mixed.inputs, "-filter_complex", `${videoFilter};${mixed.filter}`,
-      "-map", "[v]", "-map", mixed.label, "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "21",
-      "-c:a", "aac", "-b:a", "160k", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-shortest", "export.mp4"], directory, signal);
-    const file = await draftArtifact("subtitulos.ass", Buffer.from(subtitlesFile.text));
+    let review;
+    if (inspect) {
+      await context.update(.94, "Revisando el montaje final");
+      const shots = scenes.map(({ id, t_in, t_out, direccion }) => ({ id, t_in, t_out, direccion }));
+      review = await reviewedExport(directory, signal, mixed, {
+        shots, duration, fps: settings.fps, mode, script: audio.bloques.map(block => block.texto),
+      }, captions, codexReviewer(context, signal), context.payload.providerMode === "fixture");
+    } else {
+      await muxExport(directory, signal, mixed, captions(false));
+    }
+    const file = await draftArtifact("subtitulos.ass", Buffer.from(review?.ass ?? captions(false)));
     const motionReport = await jsonDraft("movimiento-verificado.json", { engine: 2, escenas: motionChecks });
+    const files = [file, motionReport];
+    if (review) files.push(await jsonDraft(reviewPolicy.report, review.report));
     const final = await stashExport(join(directory, "export.mp4"), signal);
     return { outputs: { mux: "mp4", resolucion: [size.width, size.height], fps: settings.fps,
+      ...(review && { revision_final: reviewPolicy.report, requiere_revision: review.pending }),
       duracion: duration, subtitulos: file.name, planos: scenes.length, clips_reutilizados: reused, resumen: `${scenes.length} planos montados` },
-    files: [file, motionReport], units: scenes.map((scene) => ({ key: scene.id, outputs: { huella: scene.huella, t_in: scene.t_in, t_out: scene.t_out } })),
+    files, units: scenes.map((scene) => ({ key: scene.id, outputs: { huella: scene.huella, t_in: scene.t_in, t_out: scene.t_out } })),
     size: scenes.length, export: final };
   } finally {
     signal.removeEventListener("abort", stopBrowser);

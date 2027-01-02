@@ -12,7 +12,7 @@ import { findProject } from "@/server/repository/project.repository";
 import { editorialTimeline } from "@/server/pipeline/editorial-timeline";
 import { asJsonObject } from "@/server/domain/json";
 
-export async function testCartoonProduction(studio: string, run: (id: string) => Promise<unknown>) {
+export async function testCartoonProduction(studio: string, run: (id: string, expected?: string) => Promise<unknown>) {
   const db = getPrisma();
   const { proyecto } = await createShort(studio, { idea: "Cuento de ficción de un teléfono en el taller", duracion: 45, estilo: "comic", flujo_idea_v2: true, premium: {} });
   const pid = proyecto.id;
@@ -48,9 +48,14 @@ export async function testCartoonProduction(studio: string, run: (id: string) =>
   async function animate() {
     const queued = await actEditorialFrame(studio, pid, "animar");
     assert.ok("trabajo_id" in queued);
-    await run(String(queued.trabajo_id));
+    await run(String(queued.trabajo_id), "review");
     const state = await db.stepState.findFirstOrThrow({ where: { projectId: project.id, key: "render" } });
-    return asJsonObject(state.outputs);
+    const output = asJsonObject(state.outputs);
+    assert.equal(output.requiere_revision, true);
+    assert.match(String(output.revision_final), /revision-final.json$/);
+    assert.deepEqual(output.resolucion, [1080, 1920]);
+    assert.ok(!output.descarga);
+    return output;
   }
   const current = await findProject(studio, pid);
   assert.ok(current);
